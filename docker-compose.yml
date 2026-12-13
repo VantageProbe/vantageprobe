@@ -1,0 +1,199 @@
+name: vantageprobe
+
+services:
+  # Makes what the stack needs to talk to itself the first time it starts, so .env can be empty: the database password and a place for the control
+  # plane to hand its agent a token. Nothing is overwritten: a POSTGRES_PASSWORD in .env is used as it is, and an existing one is kept.
+  init:
+    image: postgres:16
+    restart: "no"
+    user: root
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        f=/secrets/postgres-password
+        if [ -n "$$POSTGRES_PASSWORD" ]; then printf '%s' "$$POSTGRES_PASSWORD" > "$$f"
+        elif [ ! -s "$$f" ]; then head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$$f"; fi
+        chmod 644 "$$f"
+        chown 1000:1000 /bootstrap && chmod 755 /bootstrap
+        # the agent runs as pwuser (1001) since this release; a spool folder an older agent wrote as root is handed over
+        chown -R 1001:1001 /spool
+    volumes:
+      - secrets:/secrets
+      - bootstrap:/bootstrap
+      - agent-spool:/spool
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: synthetics
+      POSTGRES_PASSWORD_FILE: /secrets/postgres-password
+      POSTGRES_DB: synthetics
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - secrets:/secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synthetics -d synthetics"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # The control plane: web UI, scheduler, agent API, alerts, and the store for traces, videos and screenshots.
+  controlplane:
+    build:
+      context: .
+      dockerfile: controlplane/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # Set CONTROLPLANE_BIND=127.0.0.1 when a reverse proxy on this host is the only way in (SSO).
+      - "${CONTROLPLANE_BIND:-0.0.0.0}:${CONTROLPLANE_PORT:-8080}:8080"
+    environment:
+      # The address is built from the password file when DATABASE_URL is not set (docker-entrypoint.sh). Set DATABASE_URL to use your own database.
+      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_PASSWORD_FILE: /secrets/postgres-password
+      BOOTSTRAP_AGENT_TOKEN_FILE: /bootstrap/agent-token
+      APP_NAME: ${APP_NAME:-VantageProbe}
+      # Leave PUBLIC_URL empty to use the address each page is opened with. Set it to the address agents and devices should use (https://...) so every command shown agrees.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      RELEASE_BASE: ${RELEASE_BASE:-https://github.com/VantageProbe/vantageprobe/releases/latest/download}
+      AUTH_MODE: ${AUTH_MODE:-basic}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      VIEWER_USER: ${VIEWER_USER:-viewer}
+      VIEWER_PASSWORD: ${VIEWER_PASSWORD:-}
+      AUTH_ADMIN_GROUP: ${AUTH_ADMIN_GROUP:-vantageprobe-admins}
+      AUTH_VIEWER_GROUP: ${AUTH_VIEWER_GROUP:-}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:-}
+      SECRETS_KEY: ${SECRETS_KEY:-}
+      SECRETS_KEY_PREVIOUS: ${SECRETS_KEY_PREVIOUS:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      AUTH_TEAM_GROUP_PREFIX: ${AUTH_TEAM_GROUP_PREFIX:-}
+      AUTH_HEADER_USER: ${AUTH_HEADER_USER:-x-forwarded-user}
+      AUTH_HEADER_GROUPS: ${AUTH_HEADER_GROUPS:-x-forwarded-groups}
+      # OpenID Connect sign-in (off unless OIDC_ISSUER is set)
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email}
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
+      OIDC_TEAM_GROUP_PREFIX: ${OIDC_TEAM_GROUP_PREFIX:-}
+      OIDC_DEFAULT_TEAM: ${OIDC_DEFAULT_TEAM:-}
+      OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-viewer}
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
+      OIDC_AUTO_CREATE: ${OIDC_AUTO_CREATE:-true}
+      OIDC_BUTTON: ${OIDC_BUTTON:-Sign in with SSO}
+      # OpenTelemetry export of every result (off unless the endpoint is set)
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-vantageprobe}
+      TRACE_URL_TEMPLATE: ${TRACE_URL_TEMPLATE:-}
+      AGENT_IMAGE: ${AGENT_IMAGE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The stack's own Postgres lets the control plane create the isolation role, so insist on it: better not to start than to run without it.
+      RLS_REQUIRED: ${RLS_REQUIRED:-true}
+      API_RATE_PER_MIN: ${API_RATE_PER_MIN:-600}
+      AGENT_RATE_PER_MIN: ${AGENT_RATE_PER_MIN:-1200}
+      PUBLIC_RATE_PER_MIN: ${PUBLIC_RATE_PER_MIN:-300}
+      MAX_ARTIFACT_MB: ${MAX_ARTIFACT_MB:-200}
+      ENDPOINT_RETENTION_DAYS: ${ENDPOINT_RETENTION_DAYS:-14}
+      BOOTSTRAP_AGENT_TOKEN: ${BOOTSTRAP_AGENT_TOKEN:-}
+      BOOTSTRAP_AGENT_NAME: ${BOOTSTRAP_AGENT_NAME:-}
+      BOOTSTRAP_AGENT_SITE: ${BOOTSTRAP_AGENT_SITE:-hq}
+      SEED_DEFAULT_CHECK: ${SEED_DEFAULT_CHECK:-false}
+      RUN_RETENTION_DAYS: ${RUN_RETENTION_DAYS:-90}
+      ARTIFACT_RETENTION_DAYS: ${ARTIFACT_RETENTION_DAYS:-14}
+      ARTIFACT_KEEP_PASSED_DAYS: ${ARTIFACT_KEEP_PASSED_DAYS:-2}
+      ARTIFACT_MAX_GB: ${ARTIFACT_MAX_GB:-0}
+      ROLLUP_RETENTION_DAYS: ${ROLLUP_RETENTION_DAYS:-1095}
+      # Evidence in an S3-compatible store instead of the artifacts volume (see deploy/docker-compose.ha.yml)
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_PREFIX: ${S3_PREFIX:-evidence/}
+      TESTS_REMOTE: ${TESTS_REMOTE:-}
+      # Outbound proxy and private certificate authority for webhooks (see .env.example)
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      # The stack's own service names always skip the proxy, whatever NO_PROXY holds.
+      NO_PROXY: ${NO_PROXY:+$NO_PROXY,}localhost,127.0.0.1,controlplane,postgres,agent
+      EXTRA_CA_CERTS: ${EXTRA_CA_CERTS:-}
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-VantageProbe <monitor@localhost>}
+    volumes:
+      - artifacts:/artifacts
+      - ${CA_DIR:-./certs}:/certs:ro
+      - testsrepo:/data
+      - secrets:/secrets:ro
+      - bootstrap:/bootstrap
+
+  # One agent on the same host so it works out of the box. Run more with the command shown when you add an agent in the UI.
+  agent:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    restart: unless-stopped
+    init: true
+    # Chromium keeps its pages in shared memory; Docker's default 64 MB is too small for it.
+    shm_size: 1gb
+    # The agent runs on the host's own network, so a traceroute starts where the host's traffic starts (your gateway and provider), not at Docker's
+    # bridge. On the host network there is no compose DNS: it reaches the control plane on the port that publishes on the host. On Docker Desktop
+    # (Mac, Windows) "the host" is Docker's own virtual machine, and for a path from the computer itself use deploy/docker-compose.bridge.yml.
+    network_mode: host
+    # The agent runs as an ordinary user (pwuser). It keeps one capability, NET_RAW, for ping and traces; the browsers and
+    # tests it starts get none. The seccomp profile is Docker's default plus what Chromium's sandbox needs (user
+    # namespaces), so a page that breaks out of the browser is still held in the sandbox. See docs/security.md.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+    security_opt:
+      - seccomp=./deploy/agent-seccomp.json
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      controlplane:
+        condition: service_started
+    environment:
+      CONTROL_URL: ${AGENT_CONTROL_URL:-http://127.0.0.1:${CONTROLPLANE_PORT:-8080}}
+      # The control plane makes the token the first time it starts and the agent reads it from the shared file (a BOOTSTRAP_AGENT_TOKEN in .env wins).
+      AGENT_TOKEN: ${BOOTSTRAP_AGENT_TOKEN:-}
+      AGENT_TOKEN_FILE: /bootstrap/agent-token
+      AGENT_NAME: ${BOOTSTRAP_AGENT_NAME:-}
+      # The name of this server. An agent without a name takes it; set it, because a container's own hostname is just an id.
+      HOST_NAME: ${HOST_NAME:-}
+      AGENT_INSTANCE: ${AGENT_INSTANCE:-}
+      AGENT_SITE: ${BOOTSTRAP_AGENT_SITE:-hq}
+      BROWSER_SLOTS: ${BROWSER_SLOTS:-1}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:+$NO_PROXY,}localhost,127.0.0.1
+      EXTRA_CA_CERTS: ${EXTRA_CA_CERTS:-}
+      MONITOR_SCREENSHOTS: ${MONITOR_SCREENSHOTS:-all}
+      # Tests deployed from the UI are pulled from the control plane. Set TESTS_GIT_URL to use your own git repo instead.
+      TESTS_SYNC: controlplane
+      TESTS_GIT_URL: ${TESTS_GIT_URL:-}
+      TESTS_GIT_BRANCH: ${TESTS_GIT_BRANCH:-main}
+    volumes:
+      - agent-spool:/spool
+      - ${CA_DIR:-./certs}:/certs:ro
+      - bootstrap:/bootstrap:ro
+
+volumes:
+  secrets:
+  bootstrap:
+  pgdata:
+  artifacts:
+  testsrepo:
+  agent-spool:

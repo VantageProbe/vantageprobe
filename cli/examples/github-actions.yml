@@ -1,0 +1,28 @@
+# Keep checks in git, apply them on merge, and gate deploys on synthetic results.
+name: vantageprobe
+on:
+  push: { branches: [main], paths: ['monitoring/**'] }
+  workflow_dispatch:
+env:
+  VANTAGEPROBE_URL: ${{ vars.VANTAGEPROBE_URL }}
+  VANTAGEPROBE_TOKEN: ${{ secrets.VANTAGEPROBE_TOKEN }}
+jobs:
+  monitoring:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: node cli/vantageprobe.mjs diff -f monitoring/vantageprobe.json          # shows the plan in the log
+      - run: node cli/vantageprobe.mjs apply -f monitoring/vantageprobe.json --prune
+      - run: node cli/vantageprobe.mjs deploy-tests monitoring/tests             # Playwright code for browser checks
+      - run: node cli/vantageprobe.mjs run --tag smoke --timeout 300             # fails the job if any agent reports a failure
+  # After your own deploy job: record the deploy and fail the pipeline if any check got worse after it.
+  release-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: node cli/vantageprobe.mjs change --title "deploy ${{ github.sha }}" --tag checkout --link "${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}" --gate

@@ -1,0 +1,1 @@
+The Network tab shows the connection's own counters (round trip, segments sent, retransmits, out-of-order) in a Connection card, and says in words whether anything had to be sent again. A secret on a check says whether it came from the test, the check or the team's browser defaults.

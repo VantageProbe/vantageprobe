@@ -1,0 +1,32 @@
+# Installs the endpoint agent on Linux machines from the release's .deb or .rpm and enrolls them.
+#   ansible-playbook -i hosts endpoint.yml -e control_url=https://vantageprobe.example.com -e enroll_token=enr_... -e release=https://github.com/VantageProbe/vantageprobe/releases/download/vX.Y.Z -e version=X.Y.Z
+# For an air-gapped site set release to your mirror. The token is a credential: keep it in Ansible Vault.
+- hosts: all
+  become: true
+  vars:
+    arch: "{{ 'arm64' if ansible_architecture in ['aarch64', 'arm64'] else 'amd64' }}"
+    rpm_arch: "{{ 'aarch64' if arch == 'arm64' else 'x86_64' }}"
+  tasks:
+    - name: Install the .deb
+      ansible.builtin.apt:
+        deb: "{{ release }}/vantageprobe-agent_{{ version }}_{{ arch }}.deb"
+      when: ansible_os_family == 'Debian'
+    - name: Install the .rpm
+      ansible.builtin.dnf:
+        name: "{{ release }}/vantageprobe-agent-{{ version }}-1.{{ rpm_arch }}.rpm"
+        disable_gpg_check: true   # the release's SHA256SUMS are signed (docs/operations.md); the rpm itself is not
+      when: ansible_os_family == 'RedHat'
+    - name: Tell the agent where to enroll
+      ansible.builtin.copy:
+        dest: /etc/vantageprobe/endpoint.env
+        mode: "0640"
+        content: |
+          CONTROL_URL={{ control_url }}
+          ENROLL_TOKEN={{ enroll_token }}
+      no_log: true
+      notify: restart agent
+    - name: Run the agent
+      ansible.builtin.systemd: { name: vantageprobe-endpoint, enabled: true, state: started, daemon_reload: true }
+  handlers:
+    - name: restart agent
+      ansible.builtin.systemd: { name: vantageprobe-endpoint, state: restarted }

@@ -1,0 +1,19 @@
+
+# Playwright run output written by the fixture
+*.log
+.env
+agent/agent
+artifacts/
+deploy/docs-site/node_modules/
+dist/
+node_modules/
+site/
+terraform-provider/terraform-provider-vantageprobe
+tests-repo/
+tests/20[0-9][0-9]-*/
+
+# written by a running agent or control plane
+controlplane/spool/
+
+# pictures of pages that looked different from the kept ones (visual tests)
+controlplane/test-results/

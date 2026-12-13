@@ -1,0 +1,1 @@
+Moving a run to another time (for example when a clock correction rewrites `runs.ts`) now moves its steps, hops, page timings, requests and visual results with it, so they stay with the run in its new partition.

@@ -1,0 +1,1 @@
+The Agents page lists agents as cards instead of a table: status and name first, then site and place, a few words on what it runs on (system, cores and memory, container), a line for anything that needs attention, and when it was last seen. Opening a card widens it to the details and the controls, with the machine and its addresses on one side and the edit forms on the other.

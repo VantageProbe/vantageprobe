@@ -1,0 +1,9 @@
+# A remote cluster: agents that report to a control plane running somewhere else.
+controlplane:
+  enabled: false
+agentDefaults:
+  controlUrl: https://vantageprobe.example.com
+agents:
+  - name: frankfurt
+    site: frankfurt
+    token: syn_frankfurt_token

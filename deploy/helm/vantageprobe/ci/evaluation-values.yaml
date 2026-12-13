@@ -1,0 +1,13 @@
+# One of everything on one cluster: a control plane, its own Postgres and an agent. For trying VantageProbe out.
+secrets:
+  ADMIN_PASSWORD: change-me-please
+  SECRETS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  BOOTSTRAP_AGENT_TOKEN: syn_evaluation_token
+postgresql:
+  enabled: true
+  auth:
+    password: not-for-production
+agents:
+  - name: cluster
+    site: lab
+    token: syn_evaluation_token

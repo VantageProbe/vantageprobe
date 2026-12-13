@@ -1,0 +1,8 @@
+{
+  "name": "vantageprobe-docs-site",
+  "private": true,
+  "type": "module",
+  "description": "Builds the documentation in ../../docs into a static site with search.",
+  "scripts": { "build": "node build.mjs --out ../../site" },
+  "dependencies": { "marked": "12.0.2" }
+}

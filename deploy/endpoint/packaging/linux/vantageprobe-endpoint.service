@@ -1,0 +1,26 @@
+[Unit]
+Description=VantageProbe endpoint agent
+Documentation=https://github.com/VantageProbe/vantageprobe/blob/main/docs/enterprise.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=AGENT_MODE=endpoint
+# CONTROL_URL and the one-time ENROLL_TOKEN live here; after enrolling the device keeps its own credential in its state directory.
+EnvironmentFile=-/etc/vantageprobe/endpoint.env
+StateDirectory=vantageprobe
+Environment=ENDPOINT_STATE=/var/lib/vantageprobe/endpoint.json
+# A package-managed agent is updated by the package manager, not by itself (AUTO_UPDATE is off unless set).
+ExecStart=/usr/bin/vantageprobe-agent
+Restart=always
+RestartSec=15
+# The agent reads network state and runs ping/traceroute; it writes nothing outside its state directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target

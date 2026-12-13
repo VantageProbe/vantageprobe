@@ -1,0 +1,46 @@
+/* Agents page: open a card for its details. Narrowing, searching, ordering and paging are links and a form the server answers; a card's
+   details are fetched when it is opened, so a page of a hundred agents stays small. */
+(function () {
+  var root = document.querySelector('[data-fleet]');
+  if (!root) return;
+  var rows = Array.prototype.slice.call(root.querySelectorAll('.fr'));
+
+  // the open details of a card are inside it, once they have been made: an open card takes the whole row of the grid
+  function detailOf(row) {
+    return row.querySelector(':scope > .fd');
+  }
+
+  function show(row, open) {
+    var button = row.querySelector('.fr-open'),
+      detail = detailOf(row);
+    row.classList.toggle('open', open);
+    button.setAttribute('aria-expanded', String(open));
+    button.textContent = open ? 'Close' : 'Details';
+    if (detail) {
+      detail.hidden = !open;
+      return;
+    }
+    if (!open) return;
+    detail = document.createElement('div');
+    detail.className = 'fd';
+    detail.innerHTML = '<div class="fd-body mut">Loading…</div>';
+    row.appendChild(detail);
+    fetch('/agents/' + row.getAttribute('data-id') + '/panel', { credentials: 'same-origin' })
+      .then(function (res) {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.text();
+      })
+      .then(function (html) {
+        detail.innerHTML = html;
+      })
+      .catch(function () {
+        detail.innerHTML =
+          '<div class="fd-body">The details could not be loaded. Reload the page and try again.</div>';
+      });
+  }
+
+  root.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('.fr-open');
+    if (b) show(b.closest('.fr'), !b.closest('.fr').classList.contains('open'));
+  });
+})();

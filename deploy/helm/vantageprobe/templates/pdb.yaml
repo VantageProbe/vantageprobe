@@ -1,0 +1,13 @@
+{{- if and .Values.controlplane.enabled (gt (int .Values.controlplane.replicas) 1) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "vantageprobe.fullname" . }}-controlplane
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" . "component" "controlplane") | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "vantageprobe.selectorLabels" (dict "root" . "component" "controlplane") | nindent 6 }}
+{{- end }}

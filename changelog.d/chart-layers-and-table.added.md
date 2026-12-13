@@ -1,0 +1,1 @@
+Check charts for one location draw the phases of a run (DNS, connect, TLS, wait, download) as layers under the total, with each phase's share in the tooltip and a button to switch back to lines. Every chart has a table view (button or the T key), and the crosshair is shared by all charts on the page, so hovering one marks the same moment in the others.

@@ -1,0 +1,1 @@
+A browser run no longer keeps pictures the test did not ask for: the picture after every step (the filmstrip) was kept on every Run now and shown as "Screenshots". It is now the browser setting *Filmstrip*, off by default (or on runs started with Run now, or on every run), and the run's lane is called Filmstrip. A check saved with the older Filmstrip tick keeps it on every run.

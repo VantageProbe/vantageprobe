@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>VantageProbe Recorder</title><link rel="stylesheet" href="popup.css"></head><body>
+<h1>VantageProbe Recorder</h1>
+<div class="bar"><button id="rec" class="pri">Start recording this tab</button><button id="clear" class="ghost" hidden>Clear</button></div>
+<p class="hint" id="hint">Click through your flow. Right-click to add checks. Passwords are never stored: they become <code>{{secret.PASSWORD}}</code>.</p>
+<ol id="steps" aria-label="Recorded steps"></ol>
+<label class="row"><input type="checkbox" id="base" checked> Use <code>{{var.baseUrl}}</code> instead of the site address</label>
+<label for="server">VantageProbe address</label><input id="server" type="url" placeholder="https://vantageprobe.example.com">
+<div class="bar"><button id="open" class="pri">Open in VantageProbe editor</button><button id="copy">Copy JSON</button></div>
+<p class="hint" id="msg" role="status"></p>
+<script src="popup.js"></script></body></html>

@@ -1,0 +1,1 @@
+A recording that cannot start now tells you why. The agent could lose the last line a browser helper printed when it exited at once, and reported only "exit status 1"; it now reads everything the helper printed before treating it as finished.

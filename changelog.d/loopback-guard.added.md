@@ -1,0 +1,1 @@
+An agent in a container on the host's network now refuses checks aimed at the host's loopback address (localhost, 127.0.0.1, ::1), so a stray target cannot reach the host's local services. Set AGENT_ALLOW_LOOPBACK=true on the agent to allow it.

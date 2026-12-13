@@ -1,0 +1,1 @@
+The data sources now point at each other. A Networks page (Agents → Networks) lists the networks the checks' paths cross, with loss, where loss starts, and the checks and devices on each. A check's Performance tab shows real visitors and employees' devices on the same host beside the check's own numbers. The Real users and Apps pages list the checks of each site or app.

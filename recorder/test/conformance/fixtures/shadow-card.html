@@ -1,0 +1,18 @@
+<!doctype html><title>Shadow card</title><body style="font-family:system-ui">
+<h1>Team</h1>
+<profile-card name="Mentor"></profile-card>
+<profile-card name="Lead"></profile-card>
+<p id="following">Following: nobody</p>
+<script>
+// an open shadow root: its button and field are reached through the host
+customElements.define('profile-card', class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: 'open' });
+    root.innerHTML = `<div style="border:1px solid #888;margin:6px;padding:6px"><b>${this.getAttribute('name')}</b>
+      <label>Note <input class="note"></label> <button class="follow">Follow</button></div>`;
+    root.querySelector('.follow').addEventListener('click', () => {
+      document.getElementById('following').textContent = 'Following: ' + this.getAttribute('name') + ' / ' + root.querySelector('.note').value;
+    });
+  }
+});
+</script></body>

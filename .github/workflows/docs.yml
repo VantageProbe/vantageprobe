@@ -1,0 +1,43 @@
+name: Documentation site
+
+# Builds the documentation into a static site with search and publishes it to GitHub Pages when the docs change on main.
+# One-time setup: in the repository settings, Pages, set the source to "GitHub Actions". The site's address is then
+# https://<owner>.github.io/<repository>/ (the build is told that prefix below).
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'README.md', 'deploy/docs-site/**', '.github/workflows/docs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        working-directory: deploy/docs-site
+      - run: node build.mjs --out ../../site --base "/${{ github.event.repository.name }}" --check
+        working-directory: deploy/docs-site
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+
+  deploy:
+    needs: build
+    runs-on: self-hosted
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

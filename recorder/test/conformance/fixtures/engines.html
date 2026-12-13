@@ -1,0 +1,10 @@
+<!doctype html><html><head><title>Engines</title></head><body style="font-family:system-ui">
+<h1>Which browser</h1>
+<button id="show" onclick="var ua = navigator.userAgent; document.getElementById('engine').textContent = 'Engine: ' + (/Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chromium' : 'WebKit'); fetch('/hit?v=engine-' + document.getElementById('engine').textContent.slice(8))">Show engine</button>
+<span id="engine"></span>
+<script>
+  // a third-party tracker on another host name (localhost, while the page is on 127.0.0.1): a check that blocks localhost never sends it
+  var ua = navigator.userAgent, e = /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chromium' : 'WebKit';
+  new Image().src = 'http://localhost:' + location.port + '/hit?v=tracker-' + e;
+</script>
+</body></html>

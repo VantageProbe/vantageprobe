@@ -1,0 +1,1 @@
+The Tests page lists each test as one folder holding its spec and its steps, with the files that make tests run kept apart, and a browser check now shows its test by name as a link that opens the test (the step builder for a no-code test, the code editor otherwise).

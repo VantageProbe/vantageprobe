@@ -1,0 +1,348 @@
+name: Release
+
+# Push a tag such as v1.0.0. This publishes the container images, the endpoint-agent binaries for every platform
+# (with checksums), the Terraform provider binaries and the browser recorder, and creates the GitHub release.
+# Images are signed (keyless, with this workflow's identity) and carry an SBOM and build provenance; the checksum file is signed too and a
+# software bill of materials is attached to the release. docs/operations.md shows how to verify each of them.
+on:
+  push:
+    tags: ['v*.*.*']
+  # A dry run builds everything a release builds (tests, images, every binary, the macOS package, the bill of materials) and publishes nothing:
+  # no images are pushed or signed and no release is created. Run it from the Actions tab before cutting a tag.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write   # keyless signing: the signature names this workflow and tag
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: ${{ github.repository_owner }}
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') }}
+  RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-dryrun' }}
+
+jobs:
+  verify:
+    name: Tests pass on this tag
+    runs-on: self-hosted
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: pw, POSTGRES_USER: pgtest, POSTGRES_DB: cptest }
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U pgtest" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache: false }
+      - run: cd agent && go vet ./... && go test ./...
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
+      - run: cd controlplane && npm ci --no-audit --no-fund && npm test
+        env:
+          TEST_DATABASE_URL: postgresql://pgtest:pw@localhost:${{ job.services.postgres.ports['5432'] }}/cptest
+
+  images:
+    name: Container images
+    needs: verify
+    runs-on: self-hosted
+    strategy:
+      matrix:
+        image: [controlplane, agent]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with: { registry: '${{ env.REGISTRY }}', username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.OWNER }}/vantageprobe-${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=VantageProbe ${{ matrix.image }}
+            org.opencontainers.image.description=Self-hosted synthetic monitoring
+            org.opencontainers.image.licenses=Apache-2.0
+      - if: env.PUBLISH == 'true'
+        uses: sigstore/cosign-installer@v3.7.0
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image }}/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUBLISH == 'true' }}
+          build-args: VERSION=${{ env.RELEASE_VERSION }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - name: Sign the image
+        if: env.PUBLISH == 'true'
+        run: cosign sign --yes "${{ env.REGISTRY }}/${{ env.OWNER }}/vantageprobe-${{ matrix.image }}@${{ steps.build.outputs.digest }}"
+
+  binaries:
+    name: Agent and provider binaries
+    needs: verify
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache: false }
+      - name: Software bill of materials (Go modules and npm lock files)
+        uses: anchore/sbom-action@v0.17.9
+        with:
+          path: .
+          format: spdx-json
+          output-file: ${{ github.workspace }}/vantageprobe.spdx.json
+          upload-artifact: false
+      - name: Build
+        run: |
+          set -eu
+          v="${RELEASE_VERSION#v}"
+          mkdir -p dist
+          cp vantageprobe.spdx.json dist/
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"; arch="${target#*/}"; ext=""; [ "$os" = windows ] && ext=".exe"
+            stage="$(mktemp -d)"
+            ( cd agent && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$stage/vantageprobe-agent$ext" . )
+            cp LICENSE "$stage/"
+            if [ "$os" = windows ]; then ( cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/vantageprobe-agent_${os}_${arch}.zip" "vantageprobe-agent$ext" LICENSE )
+            else ( cd "$stage" && tar -czf "$GITHUB_WORKSPACE/dist/vantageprobe-agent_${os}_${arch}.tar.gz" vantageprobe-agent LICENSE ); fi
+            ( cd terraform-provider && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$stage/terraform-provider-vantageprobe_v$v$ext" . )
+            ( cd "$stage" && rm -f vantageprobe-agent"$ext" LICENSE && zip -q "$GITHUB_WORKSPACE/dist/terraform-provider-vantageprobe_${v}_${os}_${arch}.zip" "terraform-provider-vantageprobe_v$v$ext" )
+          done
+          ( cd recorder && zip -qr "$GITHUB_WORKSPACE/dist/vantageprobe-recorder.zip" manifest.json background.js core.js watch.js content.js popup.html popup.css popup.js )
+          ( cd endpoint-extension && zip -qr "$GITHUB_WORKSPACE/dist/vantageprobe-app-experience.zip" manifest.json background.js core.js popup.html popup.css popup.js )
+          echo "$v" > dist/LATEST   # the endpoint agent's self-update reads this
+          cp deploy/endpoint/install.sh dist/install-endpoint.sh
+          cp deploy/endpoint/install-windows.ps1 dist/install-endpoint.ps1
+          ( cd dist && sha256sum -- *.tar.gz *.zip *.sh *.ps1 *.json LATEST > SHA256SUMS )
+          cat dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist/*, if-no-files-found: error }
+
+  benchmark:
+    name: Query timings, kept with the release
+    needs: verify
+    runs-on: self-hosted
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cptest
+          POSTGRES_PASSWORD: cptest
+          POSTGRES_DB: vantageprobe_bench
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U cptest -d vantageprobe_bench" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
+      - run: npm ci --no-audit --no-fund && npx tsc -p .
+        working-directory: controlplane
+      # The same size as the performance job in ci.yml: the next release is compared with this file, and a comparison needs the same size on both sides.
+      - run: node deploy/scale-bench.mjs --agents 600 --checks 1800 --runs 300000 --assert --save scale-bench.json
+        env:
+          DATABASE_URL: postgresql://cptest:cptest@localhost:${{ job.services.postgres.ports['5432'] }}/vantageprobe_bench
+      - uses: actions/upload-artifact@v4
+        with: { name: scale-bench, path: scale-bench.json, if-no-files-found: error }
+
+  chart:
+    name: Helm chart
+    needs: verify
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint and test the chart
+        run: |
+          set -eu
+          helm version --short
+          pip install --quiet pyyaml==6.0.2
+          for f in deploy/helm/vantageprobe/ci/*.yaml; do helm lint --strict deploy/helm/vantageprobe -f "$f"; done
+          python3 deploy/helm/test_chart.py
+      - name: Package the chart at this release's version
+        run: |
+          set -eu
+          v="${RELEASE_VERSION#v}"
+          mkdir -p dist
+          helm package deploy/helm/vantageprobe --version "$v" --app-version "$v" --destination dist
+          ls -l dist
+      - if: env.PUBLISH == 'true'
+        uses: sigstore/cosign-installer@v3.7.0
+      - if: env.PUBLISH == 'true'
+        name: Publish the chart to the registry and sign it
+        run: |
+          set -eu
+          v="${RELEASE_VERSION#v}"
+          echo '${{ secrets.GITHUB_TOKEN }}' | helm registry login "$REGISTRY" --username '${{ github.actor }}' --password-stdin
+          out="$(helm push "dist/vantageprobe-$v.tgz" "oci://$REGISTRY/$OWNER/charts" 2>&1)"
+          echo "$out"
+          digest="$(echo "$out" | sed -n 's/^Digest: //p')"
+          test -n "$digest"
+          cosign sign --yes "$REGISTRY/$OWNER/charts/vantageprobe@$digest"
+      - uses: actions/upload-artifact@v4
+        with: { name: chart, path: dist/*.tgz, if-no-files-found: error }
+
+  macos-pkg:
+    name: macOS installer package
+    needs: verify
+    runs-on: macos-latest
+    # Signing and notarization happen only when the repository has the Apple secrets (docs/enterprise.md lists them); without them the package is
+    # built unsigned, as before, and the release notes say so.
+    env:
+      APPLE_APP_CERT_P12: ${{ secrets.APPLE_APP_CERT_P12 }}
+      APPLE_INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
+      APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+      APPLE_APP_IDENTITY: ${{ secrets.APPLE_APP_IDENTITY }}
+      APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache: false }
+      - name: Import the signing certificates
+        if: env.APPLE_APP_CERT_P12 != '' && env.APPLE_INSTALLER_CERT_P12 != ''
+        run: |
+          set -eu
+          kc="$RUNNER_TEMP/signing.keychain-db"; pw="$(uuidgen)"
+          security create-keychain -p "$pw" "$kc"; security set-keychain-settings -lut 3600 "$kc"; security unlock-keychain -p "$pw" "$kc"
+          for v in APPLE_APP_CERT_P12 APPLE_INSTALLER_CERT_P12; do
+            printf '%s' "${!v}" | base64 --decode > "$RUNNER_TEMP/$v.p12"
+            security import "$RUNNER_TEMP/$v.p12" -k "$kc" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
+          done
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" login.keychain
+      - name: Build a universal binary and package it
+        run: |
+          set -eu
+          v="${RELEASE_VERSION#v}"
+          ( cd agent && for a in amd64 arm64; do CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$RUNNER_TEMP/agent-$a" .; done )
+          root="$RUNNER_TEMP/root"; mkdir -p "$root/usr/local/bin" dist
+          lipo -create "$RUNNER_TEMP/agent-amd64" "$RUNNER_TEMP/agent-arm64" -output "$root/usr/local/bin/vantageprobe-agent"
+          if [ -n "${APPLE_APP_IDENTITY:-}" ] && [ -n "${APPLE_APP_CERT_P12:-}" ]; then
+            codesign --force --options runtime --timestamp --sign "$APPLE_APP_IDENTITY" "$root/usr/local/bin/vantageprobe-agent"
+          fi
+          pkgbuild --root "$root" --identifier com.vantageprobe.agent --version "$v" --install-location / "$RUNNER_TEMP/unsigned.pkg"
+          if [ -n "${APPLE_INSTALLER_IDENTITY:-}" ] && [ -n "${APPLE_INSTALLER_CERT_P12:-}" ]; then
+            productsign --sign "$APPLE_INSTALLER_IDENTITY" --timestamp "$RUNNER_TEMP/unsigned.pkg" dist/vantageprobe-agent_macos_universal.pkg
+          else
+            cp "$RUNNER_TEMP/unsigned.pkg" dist/vantageprobe-agent_macos_universal.pkg
+          fi
+          pkgutil --payload-files dist/vantageprobe-agent_macos_universal.pkg | grep -q usr/local/bin/vantageprobe-agent
+      - name: Notarize and staple
+        if: env.APPLE_ID != '' && env.APPLE_TEAM_ID != '' && env.APPLE_NOTARY_PASSWORD != '' && env.APPLE_INSTALLER_CERT_P12 != ''
+        run: |
+          set -eu
+          xcrun notarytool submit dist/vantageprobe-agent_macos_universal.pkg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_NOTARY_PASSWORD" --wait
+          xcrun stapler staple dist/vantageprobe-agent_macos_universal.pkg
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-pkg, path: dist/*.pkg, if-no-files-found: error }
+
+  linux-packages:
+    name: Linux packages (deb and rpm)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache: false }
+      - name: Build the packages
+        run: |
+          set -eu
+          v="${RELEASE_VERSION#v}"
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.0
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            ( cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$RUNNER_TEMP/agent-$arch" . )
+            for fmt in deb rpm; do
+              ( cd deploy/endpoint/packaging && VERSION="$v" ARCH="$arch" BIN="$RUNNER_TEMP/agent-$arch" LICENSE_FILE="$GITHUB_WORKSPACE/LICENSE" "$(go env GOPATH)/bin/nfpm" package -p "$fmt" -f nfpm.yaml -t "$GITHUB_WORKSPACE/dist/" )
+            done
+          done
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with: { name: linux-packages, path: 'dist/*', if-no-files-found: error }
+
+  windows-msi:
+    name: Windows installer (msi)
+    needs: verify
+    runs-on: windows-latest
+    # The MSI is built here and has not yet been run through a release: a failure must not stop the rest of the release.
+    continue-on-error: true
+    env:
+      WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache: false }
+      - name: Build the agent and the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = "$env:RELEASE_VERSION".TrimStart('v')
+          # MSI versions are numeric (major.minor.build): a dry run's 0.0.0-dryrun becomes 0.0.0
+          $msiVersion = ($v -replace '[-+].*$', '')
+          New-Item -ItemType Directory -Force dist, build | Out-Null
+          dotnet tool install --global wix --version 4.0.5
+          foreach ($arch in 'amd64', 'arm64') {
+            $env:GOOS = 'windows'; $env:GOARCH = $arch; $env:CGO_ENABLED = '0'
+            Push-Location agent; go build -trimpath -ldflags="-s -w -X main.version=$v" -o "..\build\vantageprobe-agent-$arch.exe" .; Pop-Location
+          }
+          if ($env:WINDOWS_SIGNING_PFX) {
+            [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\sign.pfx", [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
+            $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+          }
+          function Sign($f) { if ($env:WINDOWS_SIGNING_PFX) { & $signtool sign /f "$env:RUNNER_TEMP\sign.pfx" /p $env:WINDOWS_SIGNING_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f; if ($LASTEXITCODE) { throw "signing $f failed" } } }
+          foreach ($arch in 'amd64', 'arm64') {
+            $wixArch = if ($arch -eq 'amd64') { 'x64' } else { 'arm64' }
+            Sign "build\vantageprobe-agent-$arch.exe"
+            wix build -arch $wixArch -d "Version=$msiVersion" -d "BinPath=build\vantageprobe-agent-$arch.exe" -d "ScriptPath=deploy\endpoint\install-windows.ps1" deploy\endpoint\packaging\windows\vantageprobe-agent.wxs -o "dist\vantageprobe-agent_windows_$arch.msi"
+            if ($LASTEXITCODE) { throw 'wix build failed' }
+            Sign "dist\vantageprobe-agent_windows_$arch.msi"
+          }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-msi, path: dist/*.msi, if-no-files-found: error }
+
+  release:
+    name: Publish release
+    needs: [images, binaries, macos-pkg, linux-packages, windows-msi, chart, benchmark]
+    # the Windows installer is allowed to fail without stopping the release (its job says why)
+    if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: macos-pkg, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: linux-packages, path: dist }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: windows-msi, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: chart, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: scale-bench, path: dist }
+      - name: Add the packages, the chart and the query timings to the checksums
+        run: ( cd dist && for f in *.pkg *.deb *.rpm *.msi *.tgz scale-bench.json; do [ -e "$f" ] && sha256sum -- "$f" >> SHA256SUMS; done; true )
+      - uses: sigstore/cosign-installer@v3.7.0
+      - name: Sign the checksums (one signature covers every file listed in them)
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - name: Create the release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

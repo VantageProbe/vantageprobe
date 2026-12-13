@@ -1,0 +1,1 @@
+The recorder keeps a role, label or text that several elements share and adds the position (role=button[name="Continue"] >> nth=1, counted among the visible matches) instead of dropping to a structural css path. The runner understands `>> nth=N`, and the live browser's target count says which of how many (number 2 of 3 with that name).

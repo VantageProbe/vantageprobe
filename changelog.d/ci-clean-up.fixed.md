@@ -1,0 +1,1 @@
+Fixed: the Copy button no longer covers long lines of code on the API reference (it sits above such blocks); the timeline on a device page no longer jumps while you scrub it; the browser check form's time-limits row stays folded until opened. Code is formatted with Prettier again and the agent's go.sum is tidy.

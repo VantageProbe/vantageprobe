@@ -1,0 +1,5 @@
+<!doctype html><title>Popups</title><body style="font-family:system-ui">
+<a href="/popup-article" target="_blank">Open the article</a>
+<button id="signin" onclick="window.open('/popup-signin','acme','width=400,height=300')">Sign in with Acme</button>
+<p id="who">Signed out</p>
+<script>window.addEventListener('message', (e) => { if (e.data && e.data.signedIn) who.textContent = 'Signed in as ' + e.data.user; });</script></body>

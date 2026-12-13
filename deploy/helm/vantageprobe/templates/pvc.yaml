@@ -1,0 +1,25 @@
+{{- if .Values.controlplane.enabled }}
+{{- $objectStore := .Values.config.S3_ENDPOINT }}
+{{- range $name, $mount := dict "artifacts" "/artifacts" "data" "/data" }}
+{{- $p := get $.Values.persistence $name }}
+{{- if and $p.enabled (not $p.existingClaim) (not (and (eq $name "artifacts") $objectStore)) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "vantageprobe.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" $ "component" "controlplane") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ $p.accessMode | quote }}]
+  {{- with $p.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size }}
+{{- end }}
+{{- end }}
+{{- end }}

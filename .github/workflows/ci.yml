@@ -1,0 +1,371 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  controlplane:
+    name: Control plane tests
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # A superuser: the tests create the restricted role used for row-level security.
+          POSTGRES_USER: cptest
+          POSTGRES_PASSWORD: cptest
+          POSTGRES_DB: cptest
+        ports: ["5432"]   # a free port on the host, so jobs sharing one runner do not fight over 5432
+        options: >-
+          --health-cmd "pg_isready -U cptest -d cptest" --health-interval 5s --health-timeout 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: controlplane
+    steps:
+      - name: Point the tests at this job's database
+        working-directory: .
+        run: echo "TEST_DATABASE_URL=postgresql://cptest:cptest@localhost:${{ job.services.postgres.ports['5432'] }}/cptest" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: controlplane/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Formatting
+        run: npm run format:check
+      - name: Lint
+        run: npm run lint
+      - name: Known vulnerabilities in production dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: Licences of production dependencies
+        run: node ../deploy/check-licenses.mjs .
+      - name: No unused dependencies
+        run: node ../deploy/unused-deps.mjs .
+      # three shards at once, each with a database of its own in the job's Postgres (about a third of the time of one run)
+      - name: Tests
+        run: npm run test:shards
+
+  docs:
+    name: Documentation builds and its links resolve
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund && node build.mjs --out ../../site --check
+        working-directory: deploy/docs-site
+      - name: No unused dependencies
+        run: node ../unused-deps.mjs .
+        working-directory: deploy/docs-site
+
+  browser:
+    name: Browser tests
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cptest
+          POSTGRES_PASSWORD: cptest
+          POSTGRES_DB: cptest
+        ports: ["5432"]   # a free port on the host, so jobs sharing one runner do not fight over 5432
+        options: >-
+          --health-cmd "pg_isready -U cptest -d cptest" --health-interval 5s --health-timeout 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: controlplane
+    steps:
+      - name: Point the tests at this job's database
+        working-directory: .
+        run: echo "TEST_DATABASE_URL=postgresql://cptest:cptest@localhost:${{ job.services.postgres.ports['5432'] }}/cptest" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: controlplane/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      # The tests need Playwright, which the control plane itself does not: installed for this job only.
+      # (@playwright/test brings Playwright itself; the editor's live browser runs the same step runner a deployed test uses, which imports it)
+      - run: npm install --no-save --no-audit --no-fund @playwright/test@1.65.1   # the version the agent image and the tests project use, and the Chromium the kept page pictures were drawn with
+      - run: npx playwright install chromium   # no --with-deps: on a self-hosted runner that is sudo apt-get, which waits for a password; the system libraries are installed on the runner once (npx playwright install-deps chromium)
+      - run: npm run test:e2e
+      # a page that looks different from its kept picture: the new picture and one of what changed, to look at or to keep (UPDATE_VISUAL=1)
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-pictures
+          path: controlplane/test-results/visual/
+          if-no-files-found: ignore
+
+  performance:
+    name: Query performance limits
+    # Timings are only comparable when nothing else runs on the runner (the same query took 1.1 s and 2.4 s beside other jobs), so this job starts
+    # after the others finish and runs whatever their result.
+    needs: [controlplane, docs, browser, agent, tooling, endpoint-extension, recorder-conformance, helm-chart, terraform-provider, tests-project, images, restore, failover, prometheus-rules, compose]
+    if: ${{ !cancelled() }}
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cptest
+          POSTGRES_PASSWORD: cptest
+          POSTGRES_DB: vantageprobe_bench
+        ports: ["5432"]   # a free port on the host, so jobs sharing one runner do not fight over 5432
+        options: >-
+          --health-cmd "pg_isready -U cptest -d vantageprobe_bench" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: controlplane/package-lock.json
+      - run: npm ci --no-audit --no-fund && npx tsc -p .
+        working-directory: controlplane
+      # 600 agents, 1,800 checks (a million combinations, about 11,000 real pairs) and 300,000 runs: fails when the scheduler, the overview, a lease or the check page starts reading everything again.
+      # The release workflow measures the same size and attaches the result to each release as scale-bench.json. A query that has become much slower
+      # than it was in the latest release fails here even when it is still under the fixed limits; with no release yet there is nothing to compare with.
+      - name: The measurements of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --repo "$GITHUB_REPOSITORY" --pattern scale-bench.json --dir "$RUNNER_TEMP/baseline" || echo "no earlier measurements to compare with"
+      - name: Measure, check the limits and compare
+        env:
+          DATABASE_URL: postgresql://cptest:cptest@localhost:${{ job.services.postgres.ports['5432'] }}/vantageprobe_bench
+        run: |
+          set -eu
+          args="--agents 600 --checks 1800 --runs 300000 --assert --save scale-bench.json"
+          if [ -f "$RUNNER_TEMP/baseline/scale-bench.json" ]; then args="$args --compare $RUNNER_TEMP/baseline/scale-bench.json"; fi
+          node deploy/scale-bench.mjs $args
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: scale-bench, path: scale-bench.json, if-no-files-found: ignore }
+
+  agent:
+    name: Agent tests
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache: false   # no dependencies: the agent uses only the standard library
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - name: Known vulnerabilities in dependencies and the standard library
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15
+          working-directory: agent
+      - name: A real SNMP agent for the SNMPv3 tests
+        run: |
+          sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq snmpd
+          sudo systemctl stop snmpd || true
+          mkdir -p "$RUNNER_TEMP/snmpd"
+          sudo snmpd -C -c "$GITHUB_WORKSPACE/agent/testdata/snmpd.conf" --persistentDir="$RUNNER_TEMP/snmpd" -p "$RUNNER_TEMP/snmpd/pid" -Lf "$RUNNER_TEMP/snmpd/log"
+          sleep 2
+      - run: go test -race ./...
+        env:
+          VANTAGEPROBE_TEST_SNMPD: 127.0.0.1:1161
+
+  tooling:
+    name: The repository's own scripts
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node --test "deploy/*.test.mjs" "endpoint-extension/test/*.test.mjs"
+
+  endpoint-extension:
+    name: App experience extension in a real browser
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd tests && npm ci --no-audit --no-fund && npx playwright install chromium   # no --with-deps: on a self-hosted runner that is sudo apt-get, which waits for a password; the system libraries are installed on the runner once (npx playwright install-deps chromium)
+      - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" node endpoint-extension/test/browser.mjs
+      # recorded targets reach the element that was recorded, never a look-alike (the recorder's script and the test runtime together)
+      - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" node recorder/test/targets.mjs
+      # the step runner against custom controls, conditions, dialogs, retries, capture, drag and drop and upload, and a custom checkbox recorded then played back
+      - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" node recorder/test/steps.mjs
+      # what the recorder's inspector says about an element the person points at
+      - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" node recorder/test/inspect.mjs
+      # recorded on a real practice site (playwright-playground.com) and played back in a fresh browser; it skips itself when the site cannot be reached, and a
+      # third-party outage must not fail a build, so it reports without blocking
+      - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" node recorder/test/playground.mjs
+        continue-on-error: true
+
+  recorder-conformance:
+    name: Recorder conformance (record, show target, run, save, deploy, agent runner, evidence)
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod }
+      - run: cd tests && npm ci --no-audit --no-fund && npx playwright install chromium firefox webkit   # no --with-deps (sudo apt-get on a self-hosted runner waits for a password): the system libraries are installed on the runner once (npx playwright install-deps chromium firefox webkit); the Firefox and WebKit cases skip themselves where those cannot start
+      - run: cd controlplane && npm ci --no-audit --no-fund && npx tsc -p .
+      # the cases that need no network (offline pages, and every bug found so far reduced to a minimal page): these must pass
+      - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" CONFORMANCE_OFFLINE=1 node recorder/test/conformance.mjs
+      # the same lifecycle on playwright-playground.com; a third-party outage must not fail a build, so it reports without blocking
+      - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" node recorder/test/conformance.mjs
+        continue-on-error: true
+
+  changelog:
+    name: A change to the product has a changelog entry
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-changelog')
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node deploy/changelog.mjs check --base "origin/${{ github.base_ref }}"
+
+  helm-chart:
+    name: Helm chart
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      # self-hosted runners have no Helm preinstalled
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+      - run: helm version --short
+      - run: python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --user pyyaml==6.0.2
+      - name: Lint with every example values file
+        run: for f in deploy/helm/vantageprobe/ci/*.yaml; do helm lint --strict deploy/helm/vantageprobe -f "$f"; done
+      - name: Render and check what comes out
+        run: python3 deploy/helm/test_chart.py
+
+  terraform-provider:
+    name: Terraform provider
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    defaults:
+      run:
+        working-directory: terraform-provider
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: terraform-provider/go.mod
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - run: go test ./...
+
+  tests-project:
+    name: Playwright project compiles
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - run: npx tsc --noEmit -p .
+      - name: Known answers for the quality score, weight and budgets
+        run: node --test quality.test.ts
+      - name: No unused dependencies
+        run: node ../deploy/unused-deps.mjs .
+
+  images:
+    name: Docker images build
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [controlplane, agent]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image }}/Dockerfile
+          push: false
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  restore:
+    name: A backup restores into a new Postgres
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
+      - run: cd controlplane && npm ci --no-audit --no-fund && npx tsc -p .
+      - run: ./deploy/restore-test.sh
+
+  failover:
+    name: The control plane survives losing its database
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
+      - run: cd controlplane && npm ci --no-audit --no-fund && npx tsc -p .
+      - run: ./deploy/failover-test.sh
+
+  prometheus-rules:
+    name: Prometheus alert rules are valid
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus-alerts.yml:/rules.yml:ro" prom/prometheus:v2.55.1 check rules /rules.yml
+
+  compose:
+    name: Compose file is valid
+    runs-on: self-hosted
+    timeout-minutes: 45   # a job that hangs must not hold the only runner
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env
+      - run: docker compose config --quiet

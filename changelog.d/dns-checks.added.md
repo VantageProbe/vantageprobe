@@ -1,0 +1,1 @@
+DNS checks: lookups can ask for PTR, ANY, NSEC, SOA, DS, DNSKEY and RRSIG records, show the answer code, and choose UDP or TCP, recursion and the CH class; a trace reports its query counts and the server that answered, and fails an answer that is not authoritative; and the network path to the name server is now measured.

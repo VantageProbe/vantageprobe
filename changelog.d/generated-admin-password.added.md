@@ -1,0 +1,1 @@
+A new install no longer needs ADMIN_PASSWORD: when it is unset and nobody has an account yet, the first start creates the administrator with a generated password, prints it once in the log, keeps it in /data/initial-admin-password until it is changed, and asks for a new one on every page until then. Anything set in the environment still wins.

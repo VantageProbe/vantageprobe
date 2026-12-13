@@ -1,0 +1,33 @@
+// Things that are not there yet, go away, or cannot be acted on yet (playwright-playground.com /dynamic)
+const A = (e) => `${e.pg}/dynamic/appear-disappear`;
+const AC = (e) => `${e.pg}/dynamic/actionability`;
+export default [
+  { id: 'delayed-appears', area: 'delayed appearance', network: true, url: A,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Show element' }).click(); },
+    finish: (s) => [...s, { action: 'waitText', value: 'Element appeared!' }, { action: 'assertText', targets: ['text=Element appeared!'], value: 'Element appeared!' }] },
+  { id: 'spinner-then-result', area: 'delayed appearance', network: true, url: A,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Start loading' }).click(); },
+    finish: (s) => [...s, { action: 'waitText', value: 'Loading complete!' }] },
+  { id: 'toast-disappears', area: 'delayed disappearance', network: true, url: A,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Save draft' }).click(); },
+    finish: (s) => [...s, { action: 'assertVisible', targets: ['text=✓ Draft saved'] }, { action: 'waitHidden', targets: ['text=✓ Draft saved'], timeout: 8 }] },
+  { id: 'removed-element', area: 'delayed disappearance', network: true, url: A,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Remove element' }).click(); },
+    finish: (s) => [...s, { action: 'assertText', targets: ['css=main'], value: 'Element has been removed.' }, { action: 'assertHidden', targets: ['text=This element will disappear.'] }] },
+  { id: 'hidden-element', area: 'delayed disappearance', network: true, url: A,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Hide element' }).click(); },
+    finish: (s) => [...s, { action: 'assertHidden', targets: ['text=This element will be hidden.'] }] },
+  { id: 'disabled-then-enabled', area: 'disabled to enabled', network: true, url: AC,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Prepare order' }).click(); await r.page.waitForTimeout(2300); await r.page.getByRole('button', { name: 'Submit order' }).click(); },
+    finish: (s) => [...s, { action: 'assertText', targets: ['css=main'], value: 'Order submitted' }],
+    expect: { actions: ['goto', 'click', 'click'] } },
+  { id: 'disabled-wait-enabled', area: 'disabled to enabled', network: true, url: AC,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Prepare order' }).click(); },
+    finish: (s) => [...s, { action: 'assertDisabled', targets: ['role=button[name="Submit order"]'], timeout: 1 }, { action: 'waitEnabled', targets: ['role=button[name="Submit order"]'], timeout: 6 }, { action: 'click', targets: ['role=button[name="Submit order"]'] }, { action: 'assertText', targets: ['css=main'], value: 'Order submitted' }] },
+  { id: 'covered-by-overlay', area: 'overlays', network: true, url: AC,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Refresh data' }).click(); await r.page.getByRole('button', { name: 'Export' }).click({ timeout: 8000 }); } },
+  { id: 'moving-element', area: 'actionability', network: true, url: AC,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Show offer' }).click(); await r.page.waitForTimeout(1800); await r.page.getByRole('button', { name: 'Claim offer' }).click(); } },
+  { id: 'out-of-view', area: 'actionability', network: true, url: AC,
+    record: async (r) => { await r.page.getByRole('button', { name: 'Accept terms' }).click(); } },
+];

@@ -1,0 +1,1 @@
+Trying steps in the live browser no longer records them as new steps, so "Add the steps recorded in the browser" stops growing with every run. The editor's move up, move down and remove buttons explain themselves on hover, and the first step's up and the last step's down are disabled.

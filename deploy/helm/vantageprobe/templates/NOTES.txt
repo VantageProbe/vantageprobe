@@ -1,0 +1,39 @@
+{{- if .Values.controlplane.enabled }}
+VantageProbe {{ .Values.image.tag | default .Chart.AppVersion }} is installed as {{ .Release.Name }}.
+
+Open the web interface:
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "vantageprobe.fullname" . }}-controlplane {{ .Values.service.port }}:{{ .Values.service.port }}
+  then http://127.0.0.1:{{ .Values.service.port }}
+{{- end }}
+{{- if eq (default "basic" .Values.config.AUTH_MODE) "basic" }}
+Sign in as {{ default "admin" .Values.config.ADMIN_USER }} with the password you set in secrets.ADMIN_PASSWORD.
+{{- end }}
+
+Check that it is ready (the database and the evidence store both answer):
+  helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}
+{{- end }}
+{{- if and .Values.controlplane.enabled (not .Values.existingSecret) (not .Values.secrets.SECRETS_KEY) }}
+
+NOTE: secrets.SECRETS_KEY is not set, so the secret manager is off. Set it (openssl rand -hex 32) before
+you store secrets, and keep a copy: losing the key loses them.
+{{- end }}
+{{- if and .Values.controlplane.enabled .Values.postgresql.enabled }}
+
+NOTE: postgresql.enabled runs one Postgres without replication or backups. Use it to try VantageProbe out;
+for anything you depend on, point secrets.DATABASE_URL at a managed or highly available database.
+{{- end }}
+{{- if and .Values.controlplane.enabled (not (len .Values.agents)) }}
+
+No agents are defined, so nothing runs checks yet. Add one under `agents:` (see the chart's README), or
+run an agent anywhere with the command shown under Agents → Add agent.
+{{- end }}
+{{- if len .Values.agents }}
+
+Agents in this release: {{ range $i, $a := .Values.agents }}{{ if $i }}, {{ end }}{{ $a.name }}{{ end }}. Each appears under Agents once it has
+reached the control plane.
+{{- end }}

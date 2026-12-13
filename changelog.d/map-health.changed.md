@@ -1,0 +1,1 @@
+The Map shows the health of each place by default (online, checks failing, offline), opens fitted to where the agents are, names each place on the map without labels overlapping, and lists the places beside it with the worst first; hovering a place shows its agents, and clicking one in the list moves the map to it. Choosing a check shows the time each place measured.

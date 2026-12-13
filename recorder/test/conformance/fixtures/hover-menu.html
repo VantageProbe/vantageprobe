@@ -1,0 +1,11 @@
+<!doctype html><title>Hover</title><body style="font-family:system-ui">
+<!-- a menu that exists only while the pointer is over its button (css), and a tooltip that is added to the page on hover (script) -->
+<style>.menu .opts{display:none}.menu:hover .opts{display:block}.menu button{display:block}</style>
+<div class="menu"><button id="m">Account</button><div class="opts"><button onclick="r.textContent='Chose '+this.textContent">Profile</button><button onclick="r.textContent='Chose '+this.textContent">Sign out</button></div></div>
+<p id="r">Chose nothing</p>
+<button id="info">Shipping info</button>
+<script>
+let tip;
+info.addEventListener('mouseenter', () => { tip = document.createElement('div'); tip.setAttribute('role', 'tooltip'); tip.textContent = 'Free shipping over 200'; info.after(tip); });
+info.addEventListener('mouseleave', () => tip && tip.remove());
+</script></body>

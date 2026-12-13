@@ -1,0 +1,1 @@
+Agents that share a location name are now described as a group, a location or a cluster you name yourself, and choosing where a check runs says so: each group lists its agents, and "one agent per run" has a single agent of the group do each run, taking turns.

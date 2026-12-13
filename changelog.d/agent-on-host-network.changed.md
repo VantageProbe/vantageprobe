@@ -1,0 +1,1 @@
+The bundled agent now runs on the host's network, so network paths start at the machine's gateway and provider, not at Docker's bridge. On Docker Desktop, or to keep the agent on the compose network, add `deploy/docker-compose.bridge.yml`. This replaces `docker-compose.hostnet.yml` and `docker-compose.hostns.yml`.

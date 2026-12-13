@@ -1,0 +1,22 @@
+<!doctype html><title>Kitchen sink</title><body style="font-family:system-ui;margin:20px">
+<h1>Kitchen sink</h1>
+<div id="banner" hidden style="border:1px solid #c00;padding:8px;margin-bottom:8px">We use cookies <button onclick="banner.remove()">Accept cookies</button></div>
+<p><label for="email">Email</label> <input id="email" type="email"></p>
+<p><label for="pw">Password</label> <input id="pw" type="password"></p>
+<p><label for="plan">Plan</label> <select id="plan"><option>Free</option><option>Pro</option><option>Team</option></select></p>
+<p><label><input type="checkbox" id="agree"> I agree to the terms</label></p>
+<p><label><input type="radio" name="size" value="s"> Small</label> <label><input type="radio" name="size" value="l"> Large</label></p>
+<p><button id="save" onclick="document.getElementById('stat').textContent='Saved '+email.value+' '+plan.value;fetch('/hit?v='+encodeURIComponent('saved:'+email.value+':'+pw.value))">Save</button> <span id="stat" role="status"></span></p>
+<p><button id="cont" disabled>Continue</button> <span id="cont-out"></span></p>
+<p><span id="later-slot"></span></p>
+<p>Your order is <span id="order">Order #4821</span></p>
+<p><label for="ref">Reference</label> <input id="ref"></p>
+<p><button id="gone-btn" onclick="this.remove();goneMsg.textContent='Removed'">Remove me</button> <span id="goneMsg"></span></p>
+<p><input id="keys" aria-label="Type here"> <span id="keys-out"></span></p>
+<script>
+const q = new URLSearchParams(location.search);
+if (!q.has('nobanner')) setTimeout(() => (banner.hidden = false), 400);
+setTimeout(() => { cont.disabled = false; cont.onclick = () => (document.getElementById('cont-out').textContent = 'Continued'); }, 900);
+setTimeout(() => { const b = document.createElement('button'); b.id = 'later'; b.textContent = 'Later'; b.onclick = () => (b.textContent = 'Later done'); document.getElementById('later-slot').appendChild(b); }, 1200);
+keys.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('keys-out').textContent = 'Entered ' + keys.value; });
+</script></body>

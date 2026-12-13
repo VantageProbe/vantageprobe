@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- macOS, per user: copy to ~/Library/LaunchAgents/ and run
+       launchctl load ~/Library/LaunchAgents/com.vantageprobe.endpoint.plist
+     Edit CONTROL_URL and ENROLL_TOKEN first. After the first start the device keeps its own token
+     (~/Library/Application Support/vantageprobe/endpoint.json) and ENROLL_TOKEN can be removed. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.vantageprobe.endpoint</string>
+  <key>ProgramArguments</key><array><string>/usr/local/bin/vantageprobe-agent</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>AGENT_MODE</key><string>endpoint</string>
+    <key>CONTROL_URL</key><string>https://vantageprobe.example.com</string>
+    <key>ENROLL_TOKEN</key><string>enr_REPLACE_ME</string>
+  </dict>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/tmp/vantageprobe-endpoint.log</string>
+</dict></plist>

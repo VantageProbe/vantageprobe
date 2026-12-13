@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="VantageProbe">
+  <rect width="64" height="64" rx="15" fill="#14213d"/>
+  <g fill="#fff">
+    <circle cx="32" cy="32" r="8.6" fill="#6b9bff"/>
+    <circle cx="32" cy="10.6" r="5.1"/><circle cx="50.5" cy="21.3" r="5.1"/><circle cx="50.5" cy="42.7" r="5.1"/>
+    <circle cx="32" cy="53.4" r="5.1"/><circle cx="13.5" cy="42.7" r="5.1"/><circle cx="13.5" cy="21.3" r="5.1"/>
+  </g>
+</svg>

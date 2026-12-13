@@ -1,0 +1,18 @@
+body { width: 360px; margin: 0; padding: 14px; font: 13px/1.45 system-ui, sans-serif; color: #1c1f26; }
+h1 { font-size: 15px; margin: 0 0 6px; }
+.hint { color: #5b6270; margin: 0 0 10px; }
+#state { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: #f3f4f6; }
+#state.bad { background: #fdecea; color: #8a1f17; }
+#state.ok { background: #e8f5ee; color: #14532d; }
+ul { list-style: none; padding: 0; margin: 0 0 10px; }
+li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid #e5e7eb; }
+li b { flex: 1; word-break: break-all; font-weight: 600; }
+li .mut { color: #5b6270; font-size: 12px; }
+button { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid #c8ccd4; background: #fff; cursor: pointer; }
+button.pri { background: #3b4cca; border-color: #3b4cca; color: #fff; }
+.bar { display: flex; gap: 8px; }
+@media (prefers-color-scheme: dark) {
+  body { background: #16181d; color: #e6e8ec; }
+  #state { background: #23262d; } #state.bad { background: #3a1d1b; color: #ffb4ab; } #state.ok { background: #16301f; color: #9be3b4; }
+  li { border-color: #2c3039; } button { background: #23262d; color: inherit; border-color: #3a3f4a; }
+}

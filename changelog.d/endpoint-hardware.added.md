@@ -1,0 +1,1 @@
+The device page shows what the machine is: model, processor, memory, disk and free space, operating system build, and whether it is joined to a domain, a cloud directory or neither. No serial number or other identifier is collected.

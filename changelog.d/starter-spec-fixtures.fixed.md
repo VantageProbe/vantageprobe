@@ -1,0 +1,1 @@
+The starter of a new browser test and the demo's checkout test now run: they asked for `timed` and `shot` as fixtures of their own (Playwright failed with "Test has unknown parameter") and read the target from `CHECK_TARGET`, which the agent does not set, instead of `MONITOR_BASE_URL`. The demo's test is put right on the next start if it is still as the demo wrote it.

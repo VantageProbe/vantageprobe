@@ -1,0 +1,1 @@
+A UDP check: sends a message you write (text or hex) to host:port and checks the answer (contains, equals or matches a pattern) and how long it took, showing what came back and the address that answered.

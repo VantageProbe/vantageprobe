@@ -1,0 +1,26 @@
+<!doctype html><title>Option menu</title><body style="font-family:system-ui">
+<!-- an autocomplete whose options choose themselves on mousedown, rewrite the field, and then go: the click they would be never reaches them -->
+<label for="c">Country</label> <input id="c" role="combobox" aria-expanded="false" autocomplete="off">
+<ul id="list" role="listbox" hidden style="list-style:none;padding:0;border:1px solid #888;width:220px"></ul>
+<p id="chosen">Chosen: none</p>
+<script>
+const COUNTRIES = ['United Kingdom', 'United States', 'Uruguay'];
+const keep = new URLSearchParams(location.search).get('keep') === '1';   // keep: the list is only hidden, its options stay in the page
+const input = document.getElementById('c'), list = document.getElementById('list');
+input.addEventListener('input', () => {
+  const q = input.value.toLowerCase();
+  const hits = q ? COUNTRIES.filter((c) => c.toLowerCase().startsWith(q)) : [];
+  list.innerHTML = '';
+  for (const c of hits) {
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option'); li.textContent = c; li.style.padding = '6px';
+    li.addEventListener('mousedown', () => {
+      input.value = c;
+      document.getElementById('chosen').textContent = 'Chosen: ' + c;
+      if (keep) list.hidden = true; else list.innerHTML = '';
+    });
+    list.appendChild(li);
+  }
+  list.hidden = !hits.length;
+});
+</script></body>

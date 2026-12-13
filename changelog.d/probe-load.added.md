@@ -1,0 +1,1 @@
+Every run now records how busy the machine that ran it was (CPU, load, memory, checks running at once, CPU-limit throttling) and says so when the agent itself was the likely reason for a slow or failed result.

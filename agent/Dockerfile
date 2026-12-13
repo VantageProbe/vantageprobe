@@ -6,7 +6,7 @@ COPY agent/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION#v}" -o /agent .
 
 # Keep this tag equal to @playwright/test in tests/package.json.
-FROM mcr.microsoft.com/playwright:v1.65.1-noble
+FROM mcr.microsoft.com/playwright:v1.66.0-noble
 RUN apt-get update && apt-get install -y --no-install-recommends mtr-tiny iputils-ping git curl ca-certificates libnss3-tools libcap2-bin \
  && rm -rf /var/lib/apt/lists/*
 LABEL org.opencontainers.image.source="https://github.com/VantageProbe/vantageprobe" org.opencontainers.image.licenses="Apache-2.0"

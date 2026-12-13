@@ -35,8 +35,8 @@ jobs:
       - name: Point the tests at this job's database
         working-directory: .
         run: echo "TEST_DATABASE_URL=postgresql://cptest:cptest@localhost:${{ job.services.postgres.ports['5432'] }}/cptest" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -61,8 +61,8 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: npm install --no-audit --no-fund && node build.mjs --out ../../site --check
         working-directory: deploy/docs-site
@@ -91,8 +91,8 @@ jobs:
       - name: Point the tests at this job's database
         working-directory: .
         run: echo "TEST_DATABASE_URL=postgresql://cptest:cptest@localhost:${{ job.services.postgres.ports['5432'] }}/cptest" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -105,7 +105,7 @@ jobs:
       - run: npm run test:e2e
       # a page that looks different from its kept picture: the new picture and one of what changed, to look at or to keep (UPDATE_VISUAL=1)
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: page-pictures
           path: controlplane/test-results/visual/
@@ -130,8 +130,8 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U cptest -d vantageprobe_bench" --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -153,7 +153,7 @@ jobs:
           args="--agents 600 --checks 1800 --runs 300000 --assert --save scale-bench.json"
           if [ -f "$RUNNER_TEMP/baseline/scale-bench.json" ]; then args="$args --compare $RUNNER_TEMP/baseline/scale-bench.json"; fi
           node deploy/scale-bench.mjs $args
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: scale-bench, path: scale-bench.json, if-no-files-found: ignore }
 
@@ -165,8 +165,8 @@ jobs:
       run:
         working-directory: agent
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: agent/go.mod
           cache: false   # no dependencies: the agent uses only the standard library
@@ -177,7 +177,7 @@ jobs:
         run: go mod tidy -diff
       - name: Known vulnerabilities in dependencies and the standard library
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15
           working-directory: agent
@@ -197,8 +197,8 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: node --test "deploy/*.test.mjs" "endpoint-extension/test/*.test.mjs"
 
@@ -207,8 +207,8 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: cd tests && npm ci --no-audit --no-fund && npx playwright install chromium   # no --with-deps: on a self-hosted runner that is sudo apt-get, which waits for a password; the system libraries are installed on the runner once (npx playwright install-deps chromium)
       - run: PLAYWRIGHT_PATH="$PWD/tests/node_modules/playwright" node endpoint-extension/test/browser.mjs
@@ -228,10 +228,10 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with: { go-version-file: agent/go.mod }
       - run: cd tests && npm ci --no-audit --no-fund && npx playwright install chromium firefox webkit   # no --with-deps (sudo apt-get on a self-hosted runner waits for a password): the system libraries are installed on the runner once (npx playwright install-deps chromium firefox webkit); the Firefox and WebKit cases skip themselves where those cannot start
       - run: cd controlplane && npm ci --no-audit --no-fund && npx tsc -p .
@@ -247,9 +247,9 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: node deploy/changelog.mjs check --base "origin/${{ github.base_ref }}"
 
@@ -258,9 +258,9 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # self-hosted runners have no Helm preinstalled
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
         with:
           version: v3.16.4
       - run: helm version --short
@@ -278,8 +278,8 @@ jobs:
       run:
         working-directory: terraform-provider
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: terraform-provider/go.mod
       - name: Formatting
@@ -297,8 +297,8 @@ jobs:
       run:
         working-directory: tests
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -321,9 +321,9 @@ jobs:
       matrix:
         image: [controlplane, agent]
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.image }}/Dockerfile
@@ -336,8 +336,8 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
       - run: cd controlplane && npm ci --no-audit --no-fund && npx tsc -p .
       - run: ./deploy/restore-test.sh
@@ -347,8 +347,8 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
       - run: cd controlplane && npm ci --no-audit --no-fund && npx tsc -p .
       - run: ./deploy/failover-test.sh
@@ -358,7 +358,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus-alerts.yml:/rules.yml:ro" prom/prometheus:v2.55.1 check rules /rules.yml
 
   compose:
@@ -366,6 +366,6 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45   # a job that hangs must not hold the only runner
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cp .env.example .env
       - run: docker compose config --quiet

@@ -18,10 +18,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]   # hosted runners for all three: this workflow needs nothing from the self-hosted machine, so it stays green when that machine is offline
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: agent/go.mod, cache: false }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - name: Unit tests for the collectors and parsers
         working-directory: agent
@@ -86,7 +86,7 @@ jobs:
           echo "one reading took ${took}s"
           # a check-in that starts a handful of PowerShells took over 40 s on a real Windows runner; a reading must stay cheap on every system
           test "$took" -le 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: probe-${{ runner.os }}

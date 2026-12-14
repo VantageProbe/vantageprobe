@@ -34,7 +34,10 @@ export function registerAudit(ui: FastifyInstance, db: Db): void {
     const u = req.user;
     const who = { name: u.name, type: 'user' as ActorType };
     const org = { id: u.orgId, name: u.orgName };
-    const info = (req as any).auditInfo ?? {};
+    // a request refused before the preHandler (no permission) has not been described yet: name what it tried to change
+    const info =
+      (req as any).auditInfo ??
+      (rule.describe ? await Promise.resolve(rule.describe(req, db)).catch(() => ({})) : {});
     const cap: Captured = (req as any).auditCap ?? {
       type: resourceTypeOf(rule.action),
       ref: null,

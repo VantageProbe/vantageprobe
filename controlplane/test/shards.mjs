@@ -64,7 +64,12 @@ const summary = results.map((r) => {
   const pick = (k) => Number((r.out.match(new RegExp(`^# ${k} (\\d+)`, 'm')) ?? [])[1] ?? 0);
   return { pass: pick('pass'), fail: pick('fail') };
 });
+// the failures again at the very end, where a CI log is read first
+for (const r of results)
+  for (const m of r.out.matchAll(/^\s*not ok \d+ - (.*)$/gm))
+    console.log(`failed in shard ${r.shard}: ${m[1]}`);
 console.log(
   `\n${n} shards, ${files.length} files, ${summary.reduce((a, s) => a + s.pass, 0)} passed, ${summary.reduce((a, s) => a + s.fail, 0)} failed, in ${Math.round((Date.now() - started) / 1000)} s`,
 );
-process.exit(failed ? 1 : 0);
+// exitCode, not process.exit(): exiting at once cuts off what is still being written to a pipe, and a CI log then ends in the middle of a shard
+process.exitCode = failed ? 1 : 0;

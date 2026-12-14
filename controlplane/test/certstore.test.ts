@@ -154,11 +154,29 @@ describe('the team certificate store', () => {
     const after = await trust(String(t.headers.etag));
     assert.equal(after.statusCode, 200);
     assert.equal(after.body, '');
-    const audit = await ctx.db.query(
-      `SELECT action, target FROM audit_log WHERE action LIKE 'trusted_ca.%' ORDER BY id`,
-    );
+    // the log is written once the answer has gone out, so it may land a moment after the request returns
+    const read = () =>
+      ctx.db.query(
+        `SELECT action, target, outcome FROM audit_log WHERE action LIKE 'trusted_ca.%' ORDER BY id`,
+      );
+    let audit = await read();
+    for (
+      let i = 0;
+      i < 50 &&
+      !audit.rows.some((r) => r.action === 'trusted_ca.remove' && r.outcome === 'success');
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+      audit = await read();
+    }
     assert.ok(audit.rows.some((r) => r.action === 'trusted_ca.add'));
-    assert.equal(audit.rows.at(-1).action, 'trusted_ca.remove');
-    assert.equal(audit.rows.at(-1).target, 'Corporate root');
+    const removed = audit.rows.filter((r) => r.action === 'trusted_ca.remove');
+    assert.deepEqual(
+      removed.map((r) => [r.outcome, r.target]),
+      [
+        ['denied', 'Corporate root'], // the viewer who tried, earlier: what they tried to remove is named too
+        ['success', 'Corporate root'],
+      ],
+    );
   });
 });

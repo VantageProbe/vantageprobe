@@ -164,6 +164,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4   # the same Helm CI tests the chart with
       - name: Lint and test the chart
         run: |
           set -eu

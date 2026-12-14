@@ -321,10 +321,11 @@ class Agents(unittest.TestCase):
 class Refusals(unittest.TestCase):
     """A combination that cannot work is refused when the chart is rendered, with the setting to change."""
 
-    def refused(self, values, message):
+    def refused(self, values, *messages):
+        """The chart must refuse these values with one of the messages (Helm versions word schema errors differently)."""
         done = helm_template(values)
         self.assertNotEqual(done.returncode, 0, "the chart rendered")
-        self.assertIn(message, done.stderr)
+        self.assertTrue(any(m in done.stderr for m in messages), f"none of {messages!r} in {done.stderr!r}")
 
     def test_no_database(self):
         self.refused({"secrets": {"ADMIN_PASSWORD": "longenough1"}}, "needs a database")
@@ -361,7 +362,7 @@ class Refusals(unittest.TestCase):
         self.refused(values, "ReadWriteMany")
 
     def test_an_agent_without_a_name(self):
-        self.refused(merge(BASE, {"agents": [{"token": "t"}]}), "name is required")
+        self.refused(merge(BASE, {"agents": [{"token": "t"}]}), "name is required", "missing property 'name'")
 
     def test_an_agent_name_that_is_not_a_dns_label(self):
         self.refused(merge(BASE, {"agents": [{"name": "Dallas DC", "token": "t"}]}), "lower case letters, digits and dashes")
@@ -379,10 +380,10 @@ class Refusals(unittest.TestCase):
         self.refused({"controlplane": {"enabled": False}, "agents": [{"name": "a", "token": "t"}]}, "agentDefaults.controlUrl")
 
     def test_a_misspelt_setting(self):
-        self.refused(merge(BASE, {"controlplane": {"replica": 2}}), "Additional property replica is not allowed")
+        self.refused(merge(BASE, {"controlplane": {"replica": 2}}), "Additional property replica is not allowed", "additional properties 'replica' not allowed")
 
     def test_a_secret_the_chart_does_not_know(self):
-        self.refused(merge(BASE, {"secrets": {"SECRET_KEY": "x"}}), "Additional property SECRET_KEY is not allowed")
+        self.refused(merge(BASE, {"secrets": {"SECRET_KEY": "x"}}), "Additional property SECRET_KEY is not allowed", "additional properties 'SECRET_KEY' not allowed")
 
 
 if __name__ == "__main__":

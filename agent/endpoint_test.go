@@ -194,7 +194,10 @@ func TestEndpointEnrollsReportsAndRunsTests(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state", "endpoint.json")
 	t.Setenv("ENDPOINT_STATE", state)
 	e := &endpointAgent{url: srv.URL, statePth: state, enroll: "team-token", client: srv.Client(), col: osCollectors(), lastRun: map[string]time.Time{}, interval: time.Minute, dnsProbe: "localhost"}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	// Three check-ins. On Windows each one starts PowerShell for the adapters (and the first also for the hardware), and on a
+	// cold CI machine one start can take several seconds, so 40 seconds was sometimes not enough there. A real agent's
+	// check-in has no such limit: a slow one is only late.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := e.tick(ctx); err != nil {
 		t.Fatal(err)

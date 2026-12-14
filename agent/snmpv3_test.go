@@ -87,3 +87,29 @@ func TestSNMPv3AgainstNetSNMP(t *testing.T) {
 		}
 	}
 }
+
+// The privacy ciphers must change the data and give it back: a cipher that returns its input, or nothing, would
+// still "work" against itself while no real device could read it.
+func TestUSMPrivacyRoundTrip(t *testing.T) {
+	key := make([]byte, 20)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	salt := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	plain := []byte("a scoped PDU that is longer than one cipher block")
+	enc := aesCrypt(key, 3, 12345, salt, plain, true)
+	if len(enc) != len(plain) || string(enc) == string(plain) || strings.Count(string(enc), "\x00") == len(enc) {
+		t.Fatalf("aes did not encrypt: %x", enc)
+	}
+	if got := aesCrypt(key, 3, 12345, salt, enc, false); string(got) != string(plain) {
+		t.Fatalf("aes round trip gave %q", got)
+	}
+	padded := append([]byte(nil), plain[:48]...) // DES works on whole 8-byte blocks
+	enc = desCrypt(key, salt, padded, true)
+	if string(enc) == string(padded) {
+		t.Fatal("des did not encrypt")
+	}
+	if got := desCrypt(key, salt, enc, false); string(got) != string(padded) {
+		t.Fatalf("des round trip gave %q", got)
+	}
+}

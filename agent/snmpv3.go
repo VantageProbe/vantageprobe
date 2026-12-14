@@ -470,9 +470,9 @@ func aesCrypt(key []byte, boots, t int64, salt, data []byte, encrypt bool) []byt
 	copy(iv[8:], salt)
 	out := make([]byte, len(data))
 	if encrypt {
-		cipher.NewCFBEncrypter(block, iv) //nolint:staticcheck // AES-CFB is what the USM privacy protocol (RFC 3826) specifies.XORKeyStream(out, data)
+		cipher.NewCFBEncrypter(block, iv).XORKeyStream(out, data) //nolint:staticcheck // AES-CFB is what the USM privacy protocol (RFC 3826) specifies
 	} else {
-		cipher.NewCFBDecrypter(block, iv) //nolint:staticcheck // AES-CFB is what the USM privacy protocol (RFC 3826) specifies.XORKeyStream(out, data)
+		cipher.NewCFBDecrypter(block, iv).XORKeyStream(out, data) //nolint:staticcheck // AES-CFB is what the USM privacy protocol (RFC 3826) specifies
 	}
 	return out
 }

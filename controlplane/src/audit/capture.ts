@@ -28,7 +28,13 @@ export function registerAudit(ui: FastifyInstance, db: Db): void {
       before: type && ref ? await load(db, req.user.orgId, type, ref, false) : null,
     } as Captured;
   });
-  ui.addHook('onResponse', async (req: FastifyRequest, reply: FastifyReply) => {
+  // Written before the answer goes out (onSend, not onResponse): whoever gets the answer can read the entry at once, and a
+  // crash just after answering cannot lose it.
+  ui.addHook('onSend', async (req: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+    await writeUiEntry(req, reply);
+    return payload;
+  });
+  const writeUiEntry = async (req: FastifyRequest, reply: FastifyReply) => {
     const rule = ROUTES[`${req.method} ${req.routeOptions.url}`];
     if (!rule || !req.user) return;
     const u = req.user;
@@ -71,7 +77,7 @@ export function registerAudit(ui: FastifyInstance, db: Db): void {
       status: reply.statusCode,
       createdId: created,
     });
-  });
+  };
 }
 
 /** The REST API (tokens, Terraform, CI): the same record, with the token as the actor. */
@@ -133,14 +139,16 @@ export function registerApiAudit(api: FastifyInstance, db: Db): void {
     } as Captured;
   });
   // the id of what a create returned, so the "after" can be read
-  api.addHook('onSend', async (req: FastifyRequest, _reply: FastifyReply, payload: unknown) => {
+  // and the entry itself, written before the answer goes out (see registerAudit)
+  api.addHook('onSend', async (req: FastifyRequest, reply: FastifyReply, payload: unknown) => {
     if (typeof payload === 'string' && req.method !== 'GET') {
       const m = /"id":"([0-9a-f-]{36})"/i.exec(payload.slice(0, 400));
       if (m) (req as any).auditCreated = m[1];
     }
+    await writeApiEntry(req, reply);
     return payload;
   });
-  api.addHook('onResponse', async (req: FastifyRequest, reply: FastifyReply) => {
+  const writeApiEntry = async (req: FastifyRequest, reply: FastifyReply) => {
     if (req.method === 'GET' || !req.apiToken) return;
     const t = req.apiToken;
     const action =
@@ -174,7 +182,7 @@ export function registerApiAudit(api: FastifyInstance, db: Db): void {
       status: reply.statusCode,
       createdId: (req as any).auditCreated ?? null,
     });
-  });
+  };
 }
 
 export async function auditEvent(

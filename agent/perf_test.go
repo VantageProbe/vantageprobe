@@ -31,13 +31,17 @@ func lossyProxy(t *testing.T, target string, dropPct int, maxDelay time.Duration
 	var client atomic.Value // net.Addr: written by the reader goroutine, read by the reply goroutine
 	go func() {
 		buf := make([]byte, 2048)
+		seen := 0
 		for {
 			n, from, err := pc.ReadFrom(buf)
 			if err != nil {
 				return
 			}
 			client.Store(from)
-			if rand.Intn(100) < dropPct {
+			// an even spread of drops, not a coin toss: over the hundred or so packets a test sends, chance alone
+			// sometimes gave half the loss asked for
+			seen++
+			if seen*dropPct/100 > (seen-1)*dropPct/100 {
 				continue
 			}
 			p := append([]byte(nil), buf[:n]...)

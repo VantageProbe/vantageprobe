@@ -187,13 +187,18 @@ jobs:
           ls -l dist
       - if: env.PUBLISH == 'true'
         uses: sigstore/cosign-installer@v3.7.0
+      # cosign reads Docker's sign-in, not Helm's: without this it cannot fetch the pushed chart to sign it
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with: { registry: '${{ env.REGISTRY }}', username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
       - if: env.PUBLISH == 'true'
         name: Publish the chart to the registry and sign it
         run: |
           set -eu
           v="${RELEASE_VERSION#v}"
           echo '${{ secrets.GITHUB_TOKEN }}' | helm registry login "$REGISTRY" --username '${{ github.actor }}' --password-stdin
-          out="$(helm push "dist/vantageprobe-$v.tgz" "oci://$REGISTRY/$OWNER/charts" 2>&1)"
+          # Print Helm's output before stopping on a failure, so the log says why.
+          out="$(helm push "dist/vantageprobe-$v.tgz" "oci://$REGISTRY/$OWNER/charts" 2>&1)" || { echo "$out"; exit 1; }
           echo "$out"
           digest="$(echo "$out" | sed -n 's/^Digest: //p')"
           test -n "$digest"

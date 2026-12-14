@@ -579,6 +579,14 @@ export async function runSteps(
         const opt = ms ? { timeout: ms } : {};
         const value = s.value === undefined ? undefined : expand(s.value, captured);
         const find = (cands = s.targets ?? [], o: ResolveOptions = {}) => resolve(page, monitor, name, cands, { deadlineMs: ms, captured, ...o });
+        // the page whose element a click or key press was found on: when that page then closes, the action reached it (a sign-in window that closes itself)
+        let actedOn: Page | undefined;
+        const reach = async () => {
+          const on = page;
+          const target = await find();
+          actedOn = on;
+          return target;
+        };
         const act = async () => {
           switch (s.action) {
             case 'goto':
@@ -586,11 +594,11 @@ export async function runSteps(
               // a page drawn by a script ignores clicks until its script has run: the load event (bounded, for a page that never quite finishes) comes first
               await page.waitForLoadState('load', { timeout: GOTO_LOAD_MS }).catch(() => undefined);
               break;
-            case 'click': await (await find()).click(opt); break;
-            case 'dblclick': await (await find()).dblclick(opt); break;
+            case 'click': await (await reach()).click(opt); break;
+            case 'dblclick': await (await reach()).dblclick(opt); break;
             case 'hover': await (await find()).hover(opt); break;
             case 'fill': await (await find()).fill(value ?? '', opt); break;
-            case 'press': if (s.targets?.length) await (await find()).press(value ?? 'Enter', opt); else await page.keyboard.press(value ?? 'Enter'); break;
+            case 'press': if (s.targets?.length) await (await reach()).press(value ?? 'Enter', opt); else await page.keyboard.press(value ?? 'Enter'); break;
             case 'select': {
               // a list that allows more than one: each option on a line of its own
               const many = (value ?? '').split('\n').map((v) => v.trim()).filter(Boolean);
@@ -801,12 +809,19 @@ export async function runSteps(
         let moved = false;
         const startedOn = page;
         for (let attempt = 1; attempt <= tries; attempt++) {
+          actedOn = undefined;
           try {
             await act();
             failure = undefined;
             break;
           } catch (e) {
             failure = e;
+            // the click found its element in this tab and the tab closed under it: the click closed it (Continue in a sign-in window), so the step is done.
+            // Doing it again on the page the steps go back to would look there for a button that was never on it.
+            if (startedOn.isClosed() && actedOn === startedOn) {
+              failure = undefined;
+              break;
+            }
             // the tab this step was acting in closed under it (a sign-in window that closed itself on the click before): the steps go back to the page that opened
             // it, and this one is tried again there, without costing a try
             if (!moved && startedOn.isClosed()) {

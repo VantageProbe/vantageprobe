@@ -1,0 +1,1 @@
+A browser test step that clicks a button which closes its own window (Continue in a sign-in popup) no longer fails now and then by trying the click again on the page that opened the window and waiting out the step's time limit there.

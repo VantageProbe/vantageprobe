@@ -1,0 +1,191 @@
+# VantageProbe: the control plane (web interface, scheduler, API, alerting) and the agents that run checks.
+#
+# Install the control plane and one agent in one cluster, or install only agents elsewhere and point
+# them at a control plane that is already running (controlplane.enabled=false, agentDefaults.controlUrl).
+# docs: https://github.com/VantageProbe/vantageprobe/tree/main/docs
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  # ghcr.io/<owner>/vantageprobe-controlplane and ghcr.io/<owner>/vantageprobe-agent
+  registry: ghcr.io
+  owner: vantageprobe
+  # Empty uses the chart's appVersion. Pin a version in production.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+controlplane:
+  enabled: true
+  # More than one replica needs evidence in an S3-compatible bucket (config.S3_ENDPOINT) and a tests
+  # volume more than one pod can write (persistence.data.accessMode: ReadWriteMany). One replica is
+  # elected leader for the scheduler; the others serve the web interface and the API.
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  podAnnotations: {}
+  podLabels: {}
+  priorityClassName: ""
+  terminationGracePeriodSeconds: 30
+  # The pod runs as the image's own unprivileged user. The root file system stays writable because the
+  # entrypoint writes the combined certificate authority file to /tmp.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: { type: RuntimeDefault }
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities: { drop: [ALL] }
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  # Evidence uploads can be large (MAX_ARTIFACT_MB, 200 by default): raise your ingress controller's
+  # request body limit to match.
+  annotations: {}
+  hosts:
+    - host: vantageprobe.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  # - secretName: vantageprobe-tls
+  #   hosts: [vantageprobe.example.com]
+
+podDisruptionBudget:
+  # Created when replicas is more than one.
+  minAvailable: 1
+
+# Non-secret settings, one environment variable each. Everything in docs/configuration.md can be set here.
+config:
+  APP_NAME: VantageProbe
+  # The address agents and devices use to reach the control plane (https://...). Empty uses the address
+  # each page is opened with.
+  PUBLIC_URL: ""
+  AUTH_MODE: basic
+  ADMIN_USER: admin
+  LOG_LEVEL: info
+  RLS_REQUIRED: "true"
+  RUN_RETENTION_DAYS: "90"
+  ARTIFACT_RETENTION_DAYS: "14"
+  # Evidence in an S3-compatible bucket instead of the volume below (required for several replicas):
+  # S3_ENDPOINT: https://s3.example.com
+  # S3_BUCKET: vantageprobe
+  # S3_REGION: us-east-1
+
+# Sensitive settings. The chart creates a Secret from these, or use existingSecret to bring your own
+# (it needs the same key names). Only the keys listed here are accepted.
+secrets:
+  # Required with AUTH_MODE=basic: the site administrator's password, at least 8 characters.
+  ADMIN_PASSWORD: ""
+  # openssl rand -hex 32. Encrypts team secrets; without it the secret manager is off. Losing it loses
+  # the secrets, so keep a copy, and set it explicitly: it is never generated, because a key that
+  # changes when the chart is rendered again would orphan everything encrypted with the old one.
+  SECRETS_KEY: ""
+  SECRETS_KEY_PREVIOUS: ""
+  # The database address. Not needed with postgresql.enabled or an existingSecret that holds it.
+  DATABASE_URL: ""
+  METRICS_TOKEN: ""
+  AUTH_PROXY_SECRET: ""
+  OIDC_CLIENT_SECRET: ""
+  S3_ACCESS_KEY: ""
+  S3_SECRET_KEY: ""
+  SMTP_URL: ""
+  # The token of the agent the control plane creates at startup, so the first agent connects at once.
+  BOOTSTRAP_AGENT_TOKEN: ""
+existingSecret: ""
+
+persistence:
+  # Evidence (traces, videos, screenshots) when no object store is configured.
+  artifacts:
+    enabled: true
+    size: 10Gi
+    storageClass: ""
+    accessMode: ReadWriteOnce
+    existingClaim: ""
+  # The tests deployed from the interface, kept as a git repository.
+  data:
+    enabled: true
+    size: 1Gi
+    storageClass: ""
+    accessMode: ReadWriteOnce
+    existingClaim: ""
+
+# A single Postgres for trying VantageProbe out. It has no replication and no backups: for anything you
+# depend on, point secrets.DATABASE_URL at a managed or highly available database instead. The role in
+# the address must be able to create roles, so the control plane can set up team isolation.
+postgresql:
+  enabled: false
+  image: postgres:16
+  auth:
+    username: vantageprobe
+    database: vantageprobe
+    password: ""
+  persistence:
+    size: 10Gi
+    storageClass: ""
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+  nodeSelector: {}
+  tolerations: []
+
+# Agents run the checks. Each entry is one agent with its own token, because the token is what makes it
+# an agent: two pods with one token would be the same agent twice. To run agents at many places, install
+# the chart in each cluster with controlplane.enabled=false.
+agents: []
+# - name: dallas-dc           # required, lower case letters, digits and dashes
+#   site: dallas
+#   token: syn_...            # or tokenSecret: { name: my-secret, key: dallas }
+#   browserSlots: 2
+#   resources: {}
+#   nodeSelector: {}
+
+agentDefaults:
+  # Where agents reach the control plane. Empty uses this release's own control plane.
+  controlUrl: ""
+  browserSlots: 2
+  screenshots: all
+  # ping and traceroute use raw sockets. The agent runs as an ordinary user (1001) and gains NET_RAW and nothing else.
+  netRaw: true
+  # Chromium's sandbox: auto (on where the node allows it, and the agent says why where it does not), on or off.
+  browserSandbox: auto
+  # RuntimeDefault keeps user namespaces from the container, so Chromium runs without its sandbox and the agent reports it.
+  # For the sandbox, put deploy/agent-seccomp.json on each node under the kubelet's seccomp folder and use
+  # { type: Localhost, localhostProfile: vantageprobe/agent-seccomp.json }. See docs/kubernetes.md.
+  seccompProfile: { type: RuntimeDefault }
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 2Gi }
+  # Chromium needs a shared memory area larger than the container default.
+  shmSize: 1Gi
+  spoolSize: 1Gi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  podLabels: {}
+  priorityClassName: ""
+  terminationGracePeriodSeconds: 60
+  extraEnv: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false

@@ -1,0 +1,1 @@
+Explore answers a range of 28 days or more a day per point from the daily rollups, and reads the rollups once per question instead of three times. On a large test install, failures over 30 days went from about 5 s to 1 s, and p95 over 30 days from about 45 s to 5 s.

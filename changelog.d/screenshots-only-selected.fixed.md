@@ -1,0 +1,1 @@
+Browser runs no longer show more pictures than you asked for: a failed run keeps one picture of the page at the moment of failure instead of two, and the filmstrip frames stay on the timeline instead of being listed again as screenshots in the run's evidence.

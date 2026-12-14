@@ -1,0 +1,1 @@
+The agent image no longer installs `iperf3`, which nothing in the agent ran. The docs now name the remaining settings the code reads (`DATA_DIR`, `NETWORK_PATH`, `TRACEROUTE_BIN`, `NODE_BIN`, the Vault mount paths, `CCP_PATH`, the endpoint update timings, and the CLI's `VANTAGEPROBE_URL` and `VANTAGEPROBE_TOKEN`), and describe `mtr` as the fallback it now is.

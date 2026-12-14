@@ -1,0 +1,1 @@
+**The check form is condensed.** Name, type, target and how often it runs are what you see; slug, timeout, group, tags and environment fold into **More settings**, which says what is set when it is shut, and the proxy, route-tracing and trace-header options fold into **Network**. Each kind of check now says in plain words what it does and what a failure means.

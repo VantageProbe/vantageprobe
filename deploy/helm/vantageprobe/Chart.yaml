@@ -1,0 +1,16 @@
+apiVersion: v2
+name: vantageprobe
+description: "Self-hosted synthetic monitoring: the control plane, and agents that run checks from wherever you put them."
+type: application
+# The chart's own version. A release packages it with the release's version (see .github/workflows/release.yml).
+version: 0.1.0
+# The image tag used when image.tag is empty. A release replaces it with the version being released.
+appVersion: latest
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/VantageProbe/vantageprobe
+sources:
+  - https://github.com/VantageProbe/vantageprobe
+keywords:
+  - monitoring
+  - synthetic-monitoring
+  - observability

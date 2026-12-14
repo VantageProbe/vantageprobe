@@ -1,0 +1,13 @@
+# The agent on the compose network instead of the host's. Use it where "the host network" is not the machine itself: Docker Desktop on Mac or
+# Windows runs containers in a virtual machine, so a path traced from there starts in the VM. (For a path from the computer itself on those
+# systems, install the endpoint agent on the computer.)
+#
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.bridge.yml up -d
+#
+# The agent then reaches the control plane by its service name. Its traceroutes start at the container.
+services:
+  agent:
+    network_mode: !reset null
+    environment:
+      CONTROL_URL: http://controlplane:8080
+      NO_PROXY: ${NO_PROXY:+$NO_PROXY,}localhost,127.0.0.1,controlplane,postgres

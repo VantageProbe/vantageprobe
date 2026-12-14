@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "VantageProbe app experience",
+  "version": "1.0.0",
+  "description": "Measures how the apps your team chose perform for you, in this browser, and reports it to the VantageProbe agent on this device. It sees only the domains you allow.",
+  "permissions": ["webRequest", "storage", "alarms"],
+  "optional_host_permissions": ["*://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "VantageProbe app experience", "default_popup": "popup.html" }
+}

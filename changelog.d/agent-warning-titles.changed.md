@@ -1,0 +1,1 @@
+Agent cards name what needs a look in a few words ("Update available (0.2.0 → 0.3.0)", "Clock 6 minutes behind") instead of a sentence cut off mid-word; the full explanation is in Details. "Add an agent" starts folded once there are agents.

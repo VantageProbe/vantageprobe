@@ -1,0 +1,31 @@
+# Builds vantageprobe-agent_<version>_<arch>.deb and .rpm:   VERSION=1.2.3 ARCH=amd64 BIN=./vantageprobe-agent nfpm package -p deb -f nfpm.yaml
+# A system service for fleets that install with apt, dnf, Ansible or Satellite. For one person's own machine use install.sh.
+name: vantageprobe-agent
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: VantageProbe <https://github.com/VantageProbe/vantageprobe>
+description: |
+  VantageProbe endpoint agent. Reports a device's connection, Wi-Fi, gateway, DNS and VPN health,
+  and runs the tests the team defines, from the user's own network.
+homepage: https://github.com/VantageProbe/vantageprobe
+license: Apache-2.0
+contents:
+  - src: ${BIN}
+    dst: /usr/bin/vantageprobe-agent
+    expand: true
+    file_info: { mode: 0755 }
+  - src: linux/vantageprobe-endpoint.service
+    dst: /lib/systemd/system/vantageprobe-endpoint.service
+  - src: linux/endpoint.env
+    dst: /etc/vantageprobe/endpoint.env
+    type: config|noreplace
+    file_info: { mode: 0640 }
+  - src: ${LICENSE_FILE}
+    dst: /usr/share/doc/vantageprobe-agent/LICENSE
+    expand: true
+scripts:
+  postinstall: linux/postinstall.sh
+  preremove: linux/preremove.sh

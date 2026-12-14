@@ -1,0 +1,1 @@
+An agent running in a rootless container (rootless Podman, user-mode networking) now says in its health and in the failure of a traceroute check that it cannot see the path from there, and what to change, instead of showing unknown hops and loss at the destination without a reason.

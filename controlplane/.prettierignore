@@ -1,0 +1,10 @@
+dist
+node_modules
+artifacts
+demo-assets
+public/worldmap.svg
+public/fonts
+migrations
+package-lock.json
+public/*.svg
+public/*.png

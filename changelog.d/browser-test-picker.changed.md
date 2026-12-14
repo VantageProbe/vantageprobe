@@ -1,0 +1,1 @@
+**A browser check picks its test from a list.** The check form lists the tests in your repository (start typing or open the list) and links to the step-by-step builder and the editor, instead of asking you to type a file name from another page.

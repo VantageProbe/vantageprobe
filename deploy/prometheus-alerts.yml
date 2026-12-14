@@ -1,0 +1,78 @@
+# Alerts about VantageProbe itself, for Prometheus (or anything that reads Prometheus rule files).
+# Scrape GET /metrics on every replica with `Authorization: Bearer <METRICS_TOKEN>`, then load this file:
+#
+#   rule_files: [/etc/prometheus/vantageprobe-alerts.yml]
+#
+# They watch the monitoring system, not your services: your checks have their own alerts inside VantageProbe.
+groups:
+  - name: vantageprobe
+    rules:
+      - alert: VantageProbeDown
+        expr: up{job="vantageprobe"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "A VantageProbe control plane replica is not answering scrapes"
+          description: "{{ $labels.instance }} has been unreachable for 2 minutes. If every replica is down, no check is being scheduled and no alert can fire."
+
+      - alert: VantageProbeNoLeader
+        expr: sum(vantageprobe_leader) == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "No VantageProbe replica is running the scheduler"
+          description: "Nothing is leading, so no new check runs are being scheduled and retention is not running. Check the replicas can reach Postgres (a leader takes over within seconds when it can)."
+
+      - alert: VantageProbeSeveralLeaders
+        expr: sum(vantageprobe_leader) > 1
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than one VantageProbe replica thinks it is the leader"
+          description: "Checks may be scheduled twice. The leader is the replica holding a Postgres advisory lock; look for replicas pointing at different databases."
+
+      - alert: VantageProbeJobsBacklog
+        expr: max(vantageprobe_jobs_oldest_pending_seconds) > 600
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Checks are waiting for an agent for more than 10 minutes"
+          description: "Jobs are queued but no agent is picking them up: agents offline or too busy (raise BROWSER_SLOTS or add agents), or the agents' token or network changed."
+
+      - alert: VantageProbeAgentOffline
+        expr: vantageprobe_agent_up == 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Agent {{ $labels.agent }} ({{ $labels.site }}) has not reported for 10 minutes"
+
+      - alert: VantageProbeEvidenceStoreDown
+        expr: vantageprobe_evidence_store_up == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "The evidence store failed its write, read and delete check"
+          description: "Videos, traces and screenshots of failed runs cannot be saved. The control plane reports not ready (/readyz) while this lasts. Check the disk or the S3 endpoint and keys."
+
+      - alert: VantageProbeServerErrors
+        expr: sum(rate(vantageprobe_http_requests_total{code="5xx"}[5m])) / clamp_min(sum(rate(vantageprobe_http_requests_total[5m])), 1) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 5% of VantageProbe responses are server errors"
+
+      - alert: VantageProbeRateLimiting
+        expr: sum(rate(vantageprobe_http_rate_limited_total[5m])) > 1
+        for: 15m
+        labels: { severity: info }
+        annotations:
+          summary: "Requests are being rate limited"
+          description: "A script, agent or integration is sending more than its limit (API_RATE_PER_MIN, AGENT_RATE_PER_MIN, PUBLIC_RATE_PER_MIN). Find it, or raise the limit."
+
+      - alert: VantageProbeOtlpExportFailing
+        expr: increase(vantageprobe_otlp_failures_total[15m]) > 5 or increase(vantageprobe_otlp_dropped_total[15m]) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Results are not reaching the OpenTelemetry collector"
+          description: "Monitoring is unaffected; results are buffered and retried, and the oldest are dropped if the collector stays away."

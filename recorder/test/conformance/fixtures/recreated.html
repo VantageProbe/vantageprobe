@@ -1,0 +1,9 @@
+<!doctype html><title>Recreated</title><body style="font-family:system-ui">
+<!-- the button is thrown away and made again every time the page changes (a framework that re-renders), and a second, hidden button shares its name -->
+<div id="host"></div><p id="n">Count 0</p>
+<div style="display:none"><button>Add</button></div>
+<script>
+let c = 0;
+function render() { host.innerHTML = ''; const b = document.createElement('button'); b.textContent = 'Add'; b.onclick = () => { c++; n.textContent = 'Count ' + c; setTimeout(render, 60); }; host.appendChild(b); }
+render();
+</script></body>

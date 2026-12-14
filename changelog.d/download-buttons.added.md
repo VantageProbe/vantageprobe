@@ -1,0 +1,1 @@
+Download buttons beside the install commands: the agent for Windows, macOS and Linux on the Enroll devices page and on a new agent's page, and the browser extensions (app experience, recorder) with the steps to load them. They point at the release files, or at RELEASE_BASE for a mirror.

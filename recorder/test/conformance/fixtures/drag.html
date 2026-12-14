@@ -1,0 +1,24 @@
+<!doctype html><title>Drag</title><body style="font-family:system-ui">
+<div id="src" draggable="true" style="display:inline-block;padding:10px;border:1px solid #06c">Drag me</div>
+<div id="dst" style="display:inline-block;padding:10px;border:1px dashed #999">Drop here</div>
+<p id="r">Nothing dropped</p>
+<hr>
+<!-- a page that drags with the pointer itself, not the browser's drag and drop -->
+<ul id="list" style="list-style:none;padding:0;width:200px">
+  <li class="row" style="border:1px solid #aaa;padding:6px;user-select:none">First</li>
+  <li class="row" style="border:1px solid #aaa;padding:6px;user-select:none">Second</li>
+  <li class="row" style="border:1px solid #aaa;padding:6px;user-select:none">Third</li>
+</ul>
+<p id="order">First, Second, Third</p>
+<script>
+src.addEventListener('dragstart', (e) => e.dataTransfer.setData('text', 'x'));
+dst.addEventListener('dragover', (e) => e.preventDefault());
+dst.addEventListener('drop', (e) => { e.preventDefault(); r.textContent = 'Dropped'; });
+let held = null;
+document.querySelectorAll('.row').forEach((row) => row.addEventListener('mousedown', () => (held = row)));
+document.addEventListener('mouseup', (e) => {
+  const over = document.elementFromPoint(e.clientX, e.clientY);
+  if (held && over && over.classList.contains('row') && over !== held) { over.after(held); order.textContent = [...document.querySelectorAll('.row')].map((x) => x.textContent).join(', '); }
+  held = null;
+});
+</script></body>

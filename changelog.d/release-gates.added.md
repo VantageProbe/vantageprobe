@@ -1,0 +1,1 @@
+Release gates: every recorded change is judged against the runs before it, per check and on the same agents, with Fisher's exact test for failures, a Mann–Whitney test for run time and Holm correction across checks. The change page shows the verdict and why; `GET /changes/{id}/gate` and `vantageprobe gate` (or `vantageprobe change --gate`) let CI pass or fail a deploy on it.

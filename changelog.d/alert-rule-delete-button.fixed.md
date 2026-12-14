@@ -1,0 +1,1 @@
+An alert rule can be deleted from its own page and from its row in the list (it asks first); before, the only way was the bulk menu. Time limits read as people say them ("takes over 24 s", not "24000 ms").

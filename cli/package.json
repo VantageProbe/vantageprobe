@@ -1,0 +1,1 @@
+{ "name": "vantageprobe-cli", "version": "0.3.0", "description": "Checks as code and CI mode for VantageProbe", "type": "module", "bin": { "vantageprobe": "vantageprobe.mjs" }, "engines": { "node": ">=18" }, "license": "Apache-2.0" }

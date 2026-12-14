@@ -1,0 +1,19 @@
+# Linux, per user: copy to ~/.config/systemd/user/ and run
+#   systemctl --user daemon-reload && systemctl --user enable --now vantageprobe-endpoint
+# Put the one-time enrollment in ~/.config/vantageprobe/endpoint.env:
+#   CONTROL_URL=https://vantageprobe.example.com
+#   ENROLL_TOKEN=enr_...
+# After the first start the device keeps its own token (~/.config/vantageprobe/endpoint.json) and ENROLL_TOKEN can be removed.
+[Unit]
+Description=VantageProbe endpoint agent
+After=network-online.target
+
+[Service]
+Environment=AGENT_MODE=endpoint
+EnvironmentFile=%h/.config/vantageprobe/endpoint.env
+ExecStart=%h/.local/bin/vantageprobe-agent
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

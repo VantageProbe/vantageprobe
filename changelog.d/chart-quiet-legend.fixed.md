@@ -1,0 +1,1 @@
+Chart legends only offer the alert, maintenance, marks and events toggles when there is something of them in view, and the Screenshots lane of a transaction is hidden when the run took none. The flaky share and the headline numbers on a check page now leave out runs started by hand and runs in maintenance, as every other count does.

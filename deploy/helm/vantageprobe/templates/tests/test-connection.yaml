@@ -1,0 +1,33 @@
+{{- if .Values.controlplane.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "vantageprobe.fullname" . }}-test-ready
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" . "component" "test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.controlplane.securityContext | nindent 4 }}
+  containers:
+    - name: ready
+      image: {{ include "vantageprobe.image" (dict "root" . "component" "controlplane") | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      # The control plane answers /readyz with 200 only when the database and the evidence store both work.
+      command:
+        - node
+        - -e
+        - >-
+          fetch(process.argv[1]).then(async (r) => { console.log(r.status, await r.text()); process.exit(r.ok ? 0 : 1); }).catch((e) => { console.error(e.message); process.exit(1); })
+        - {{ printf "http://%s-controlplane:%d/readyz" (include "vantageprobe.fullname" .) (int .Values.service.port) | quote }}
+      securityContext:
+        {{- toYaml .Values.controlplane.containerSecurityContext | nindent 8 }}
+{{- end }}

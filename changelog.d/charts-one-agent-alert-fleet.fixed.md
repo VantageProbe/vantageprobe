@@ -1,0 +1,1 @@
+On a chart of every agent together (the fleet dashboard), one agent's alert is a strip naming that agent instead of a hatch over the whole chart. The phases of one agent no longer offer Together/Split/Spread, which are for comparing places.

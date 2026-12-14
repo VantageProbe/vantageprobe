@@ -1,0 +1,1 @@
+An app test's page shows how each group of devices reaches the app: the networks crossed on the way, most common route first, with the devices and the time on each, and says when groups go different ways.

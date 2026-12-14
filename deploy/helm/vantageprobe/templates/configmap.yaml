@@ -1,0 +1,12 @@
+{{- if .Values.controlplane.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "vantageprobe.fullname" . }}
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" . "component" "controlplane") | nindent 4 }}
+data:
+  {{- range $k, $v := .Values.config }}
+  {{ $k }}: {{ toString $v | quote }}
+  {{- end }}
+{{- end }}

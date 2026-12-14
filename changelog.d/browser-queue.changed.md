@@ -1,0 +1,1 @@
+An agent now runs one browser test at a time by default, so two tests due together no longer slow each other down. The second waits its turn on the control plane, and the run page shows "Waited for the agent" apart from the duration. Raise `BROWSER_SLOTS` on a machine that can take more.

@@ -1,0 +1,1 @@
+More lowercase text on screen is capitalised (the change kinds, "Met" and "Missed" in the SLA report, "Deployed" on the tests page, the token chips in the API reference), and the automatic check now covers 40 pages instead of 13.

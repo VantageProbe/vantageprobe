@@ -1,0 +1,1 @@
+Path traces over TCP or UDP now use three flows by default, so equal-cost routes show within one run. This covers traceroute checks and the path measured beside every other kind of check. Set Flows on a traceroute check to change it; 1 keeps a single flow, and ICMP always uses one.

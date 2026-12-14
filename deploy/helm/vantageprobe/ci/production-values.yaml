@@ -1,0 +1,40 @@
+# Three replicas behind an ingress, a database and an object store that already exist, and every secret
+# kept in a Secret that something else manages.
+controlplane:
+  replicas: 3
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/component: controlplane
+config:
+  PUBLIC_URL: https://vantageprobe.example.com
+  S3_ENDPOINT: https://s3.example.com
+  S3_BUCKET: vantageprobe
+existingSecret: vantageprobe-secrets
+persistence:
+  data:
+    accessMode: ReadWriteMany
+    storageClass: shared
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 200m
+  hosts:
+    - host: vantageprobe.example.com
+      paths:
+        - path: /
+  tls:
+    - secretName: vantageprobe-tls
+      hosts: [vantageprobe.example.com]
+agents:
+  - name: hq
+    site: hq
+    tokenSecret: { name: vantageprobe-agent-tokens, key: hq }
+  - name: edge
+    site: edge
+    tokenSecret: { name: vantageprobe-agent-tokens, key: edge }
+    browserSlots: 4

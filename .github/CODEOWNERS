@@ -1,0 +1,5 @@
+# Who is asked to review a change. The last matching pattern wins.
+*                       @modev2301
+/controlplane/migrations/  @modev2301
+/SECURITY.md            @modev2301
+/.github/               @modev2301

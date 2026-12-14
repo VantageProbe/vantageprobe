@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "VantageProbe Recorder",
+  "version": "1.0.0",
+  "description": "Record what you do on a web page as steps for a VantageProbe no-code test. Each step keeps several ways to find its target, so tests survive page changes.",
+  "permissions": ["activeTab", "storage", "contextMenus", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "VantageProbe Recorder", "default_popup": "popup.html" },
+  "content_scripts": [{ "matches": ["<all_urls>"], "js": ["core.js", "watch.js", "content.js"], "run_at": "document_idle", "all_frames": false }]
+}

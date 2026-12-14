@@ -1,0 +1,1 @@
+Open pages are told the moment a result lands, an alert changes or a run starts or finishes (server-sent events from Postgres notifications), instead of asking every 10 seconds; asking stays as the fallback.

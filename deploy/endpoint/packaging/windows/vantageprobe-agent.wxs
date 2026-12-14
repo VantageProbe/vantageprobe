@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows installer for the VantageProbe endpoint agent (WiX v4).
+    wix build -d Version=1.2.3 -d BinPath=vantageprobe-agent.exe -d ScriptPath=..\install-windows.ps1 vantageprobe-agent.wxs -o vantageprobe-agent_windows_amd64.msi
+  Silent install, as a fleet tool runs it:
+    msiexec /i vantageprobe-agent_windows_amd64.msi /qn CONTROL_URL=https://vantageprobe.example.com ENROLL_TOKEN=enr_...
+  Properties: CONTROL_URL and ENROLL_TOKEN (both needed to enroll; without them the program is only installed), ALLOW_HTTP=1 for a lab
+  without TLS, NO_AUTO_UPDATE=1 to stop the agent updating itself. Enrolling and starting at sign-in is done by the same script the
+  other installers use (install-endpoint.ps1, installed beside the program), so every way of installing behaves alike.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="VantageProbe endpoint agent" Manufacturer="VantageProbe" Version="$(Version)"
+           UpgradeCode="6f1c2a4e-3b7d-4f0a-9d52-8a1e5c7b9e30" Scope="perMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of the VantageProbe endpoint agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="CONTROL_URL" Secure="yes" />
+    <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="ALLOW_HTTP" Secure="yes" />
+    <Property Id="NO_AUTO_UPDATE" Secure="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="VantageProbe">
+        <Component Id="AgentExe" Guid="*"><File Id="AgentExeFile" Source="$(BinPath)" Name="vantageprobe-agent.exe" KeyPath="yes" /></Component>
+        <Component Id="Installer" Guid="*"><File Id="InstallerFile" Source="$(ScriptPath)" Name="install-endpoint.ps1" KeyPath="yes" /></Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Level="1"><ComponentRef Id="AgentExe" /><ComponentRef Id="Installer" /></Feature>
+
+    <SetProperty Id="HTTPFLAG" Value=" -AllowHttp" Before="CostInitialize" Sequence="both" Condition="ALLOW_HTTP" />
+    <SetProperty Id="UPDATEFLAG" Value=" -NoAutoUpdate" Before="CostInitialize" Sequence="both" Condition="NO_AUTO_UPDATE" />
+    <!-- Enroll and register the sign-in task after the files are in place. The command line is built when the install runs, so the
+         values are the ones typed on msiexec's command line. -->
+    <SetProperty Id="EnrollDevice" Sequence="execute" Before="EnrollDevice" Condition="CONTROL_URL AND ENROLL_TOKEN AND NOT REMOVE"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-endpoint.ps1&quot; -ControlUrl &quot;[CONTROL_URL]&quot; -EnrollToken &quot;[ENROLL_TOKEN]&quot; -Exe &quot;[INSTALLFOLDER]vantageprobe-agent.exe&quot;[HTTPFLAG][UPDATEFLAG]" />
+    <CustomAction Id="EnrollDevice" Directory="INSTALLFOLDER" ExeCommand="[EnrollDevice]" Execute="deferred" Impersonate="no" Return="check" />
+
+    <SetProperty Id="StopAndForget" Sequence="execute" Before="StopAndForget" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-endpoint.ps1&quot; -Uninstall -Exe &quot;[INSTALLFOLDER]vantageprobe-agent.exe&quot;" />
+    <CustomAction Id="StopAndForget" Directory="INSTALLFOLDER" ExeCommand="[StopAndForget]" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopAndForget" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="EnrollDevice" After="InstallFiles" Condition="CONTROL_URL AND ENROLL_TOKEN AND NOT REMOVE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

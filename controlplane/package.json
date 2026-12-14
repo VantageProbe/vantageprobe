@@ -1,0 +1,39 @@
+{
+  "name": "vantageprobe-controlplane",
+  "private": true,
+  "license": "Apache-2.0",
+  "version": "0.3.0",
+  "scripts": {
+    "build": "tsc -p .",
+    "start": "node dist/src/server.js",
+    "demo": "node dist/src/demo.js",
+    "test": "tsc -p . && node --test --test-concurrency=1 dist/test/*.test.js",
+    "test:shards": "tsc -p . && node test/shards.mjs",
+    "test:e2e": "tsc -p . && node --test --test-concurrency=1 dist/test/e2e/*.test.js",
+    "lint": "biome lint",
+    "format": "prettier --write src test public",
+    "format:check": "prettier --check src test public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@fastify/formbody": "^9.0.2",
+    "@fastify/static": "^10.1.12",
+    "fastify": "^5.12.8",
+    "nodemailer": "^10.6.1",
+    "pg": "^8.23.1",
+    "tar": "^8.0.5",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "^26.6.6",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "cheerio": "^1.2.0",
+    "prettier": "^3.3.3",
+    "typescript": "^7.0.2"
+  }
+}

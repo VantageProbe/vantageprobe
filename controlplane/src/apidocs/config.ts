@@ -1,0 +1,113 @@
+import type { Endpoint } from './shared';
+import { NAME, TS, f } from './shared';
+
+export const CONFIG_ENDPOINTS: Endpoint[] = [
+  // ---- variables and secrets
+  {
+    method: 'GET',
+    path: '/variables',
+    tag: 'config',
+    summary: 'Variables with their defaults and per-environment overrides',
+  },
+  {
+    method: 'PUT',
+    path: '/variables/{name}',
+    tag: 'config',
+    summary: 'Set a default, or an override for one environment',
+    params: [NAME],
+    body: [
+      f('value', 'string', 'The value', true),
+      f('environment', 'string', 'Environment name; the default value when absent'),
+    ],
+    example: { name: 'BASE_URL', environment: 'staging' },
+  },
+  {
+    method: 'DELETE',
+    path: '/variables/{name}',
+    tag: 'config',
+    summary: 'Delete a variable, or one environment override',
+    params: [NAME],
+    query: [f('environment', 'string', 'Only this environment’s override')],
+    status: 204,
+  },
+  {
+    method: 'POST',
+    path: '/environments',
+    tag: 'config',
+    summary: 'Create an environment',
+    body: [f('name', 'string', 'Name', true)],
+    status: 201,
+    example: { name: 'staging' },
+  },
+  {
+    method: 'DELETE',
+    path: '/environments/{name}',
+    tag: 'config',
+    summary: 'Delete an environment',
+    desc: 'Refused while checks use it.',
+    params: [NAME],
+    status: 204,
+  },
+  {
+    method: 'GET',
+    path: '/proxies',
+    tag: 'config',
+    summary: 'Saved proxies',
+    desc: 'A check uses one by putting `@name` in its proxy setting.',
+    example: {
+      proxies: [
+        {
+          name: 'corp',
+          url: 'http://proxy.corp:3128',
+          used_by: 4,
+          updated_at: TS,
+          updated_by: 'admin',
+        },
+      ],
+    },
+  },
+  {
+    method: 'PUT',
+    path: '/proxies/{name}',
+    tag: 'config',
+    summary: 'Create or replace a saved proxy',
+    desc: 'The URL may use `{{secret.NAME}}` for the password.',
+    params: [NAME],
+    body: [f('url', 'string', 'http://, https:// or socks5:// URL', true)],
+    example: { saved: 'corp' },
+  },
+  {
+    method: 'DELETE',
+    path: '/proxies/{name}',
+    tag: 'config',
+    summary: 'Delete a saved proxy',
+    desc: 'Refused while a check uses it.',
+    params: [NAME],
+    example: { deleted: 'corp' },
+  },
+  {
+    method: 'GET',
+    path: '/secrets',
+    tag: 'config',
+    summary: 'Names of the team’s secrets',
+    desc: 'Never the values.',
+    example: { secrets: [{ name: 'API_TOKEN', used_by: 3, updated_at: TS, updated_by: 'admin' }] },
+  },
+  {
+    method: 'PUT',
+    path: '/secrets/{name}',
+    tag: 'config',
+    summary: 'Create or replace a secret',
+    desc: 'The value is encrypted and can never be read back. Needs `SECRETS_KEY` on the server.',
+    params: [NAME],
+    body: [f('value', 'string', 'The secret', true)],
+  },
+  {
+    method: 'DELETE',
+    path: '/secrets/{name}',
+    tag: 'config',
+    summary: 'Delete a secret',
+    params: [NAME],
+    example: { deleted: true },
+  },
+];

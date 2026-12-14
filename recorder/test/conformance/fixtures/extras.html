@@ -1,0 +1,12 @@
+<!doctype html><html><head><title>Extras</title></head><body style="font-family:system-ui">
+<h1>Account</h1>
+<form id="mfa" onsubmit="event.preventDefault(); fetch('/hit?v=code:' + encodeURIComponent(document.getElementById('code').value)).then(function(){ document.getElementById('sent').textContent = 'Code sent'; })">
+  <label for="code">Verification code</label> <input id="code" name="otp" inputmode="numeric" autocomplete="one-time-code">
+  <button>Verify</button> <span id="sent"></span>
+</form>
+<p><label for="regions">Regions</label><br>
+<select id="regions" multiple size="4" onchange="document.getElementById('chosen').textContent = 'Chosen: ' + [].map.call(this.selectedOptions, function (o) { return o.text; }).join(', ')">
+  <option>Europe</option><option>Asia</option><option>Americas</option><option>Africa</option>
+</select> <span id="chosen"></span></p>
+<p><a id="export" href="data:text/csv;charset=utf-8,id%2Ctotal%0A1%2C20" download="orders-20261209.csv">Export orders</a></p>
+</body></html>

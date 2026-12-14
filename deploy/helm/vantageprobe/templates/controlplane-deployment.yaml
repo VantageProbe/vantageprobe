@@ -1,0 +1,152 @@
+{{- if .Values.controlplane.enabled }}
+{{- $cp := .Values.controlplane }}
+{{- $data := include "vantageprobe.secretData" . | fromJson }}
+{{- $objectStore := .Values.config.S3_ENDPOINT }}
+{{- $artifacts := .Values.persistence.artifacts }}
+{{- $tests := .Values.persistence.data }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vantageprobe.fullname" . }}-controlplane
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" . "component" "controlplane") | nindent 4 }}
+spec:
+  replicas: {{ $cp.replicas }}
+  {{- if eq (int $cp.replicas) 1 }}
+  # One pod with volumes only one node can hold: the old pod lets go before the new one starts.
+  strategy:
+    type: Recreate
+  {{- else }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "vantageprobe.selectorLabels" (dict "root" . "component" "controlplane") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vantageprobe.selectorLabels" (dict "root" . "component" "controlplane") | nindent 8 }}
+        {{- with $cp.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if not .Values.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with $cp.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "vantageprobe.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $cp.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml $cp.securityContext | nindent 8 }}
+      {{- if .Values.postgresql.enabled }}
+      initContainers:
+        - name: wait-for-database
+          image: {{ .Values.postgresql.image }}
+          command:
+            - sh
+            - -c
+            - >-
+              until pg_isready -h {{ include "vantageprobe.fullname" . }}-postgresql -p 5432
+              -U {{ .Values.postgresql.auth.username | quote }} -d {{ .Values.postgresql.auth.database | quote }};
+              do echo "waiting for the database"; sleep 2; done
+          securityContext:
+            {{- toYaml $cp.containerSecurityContext | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: controlplane
+          image: {{ include "vantageprobe.image" (dict "root" . "component" "controlplane") | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "vantageprobe.fullname" . }}
+            {{- if or .Values.existingSecret $data }}
+            - secretRef:
+                name: {{ include "vantageprobe.secretName" . }}
+            {{- end }}
+          {{- with $cp.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 2
+          resources:
+            {{- toYaml $cp.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $cp.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: artifacts, mountPath: /artifacts }
+            - { name: data, mountPath: /data }
+            {{- with $cp.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: artifacts
+          {{- if $objectStore }}
+          emptyDir: {}
+          {{- else if $artifacts.existingClaim }}
+          persistentVolumeClaim: { claimName: {{ $artifacts.existingClaim }} }
+          {{- else if $artifacts.enabled }}
+          persistentVolumeClaim: { claimName: {{ include "vantageprobe.fullname" . }}-artifacts }
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: data
+          {{- if $tests.existingClaim }}
+          persistentVolumeClaim: { claimName: {{ $tests.existingClaim }} }
+          {{- else if $tests.enabled }}
+          persistentVolumeClaim: { claimName: {{ include "vantageprobe.fullname" . }}-data }
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- with $cp.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $cp.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cp.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

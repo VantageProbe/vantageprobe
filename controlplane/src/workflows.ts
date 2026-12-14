@@ -1,0 +1,762 @@
+import vm from 'node:vm';
+import type { Db } from './db';
+import type { Config } from './config';
+import type { Mailer } from './mailer';
+import { deliver, type AlertEvent, type Channel } from './notify';
+import { checkDestination } from './destinations';
+import { ask, redact } from './ai';
+import { loadSecretValues, secretRefs, unavailableSecrets } from './secrets';
+import { render, SAMPLE, TemplateError, type Fields } from './templating';
+
+/**
+ * Workflows: what happens after an alert opens or closes. A workflow is a graph. It starts at the trigger and follows the connections:
+ * a step runs, and what it returned decides which connection is followed next. Steps:
+ *
+ *   request    a call to another service (a ticketing system, a chat tool, an internal API); the answer can be picked apart into named values
+ *   lookup     the same, written as a question: GET something and keep what is needed from the answer
+ *   condition  yes or no on a value
+ *   wait       pause, then optionally stop if the alert has recovered meanwhile
+ *   notify     tell one of the alert channels
+ *   ai         ask the team's language model (ai.ts) a question written with the same fields; its answer is kept as {{<step>_text}}
+ *
+ * Every step can use the fields of the alert ({{check}}, {{error}}, {{link}}...) and what earlier steps returned, which are named after the
+ * step: a step called "Find ticket" that extracted "id" gives {{find_ticket_id}}. Everything a run did is recorded step by step.
+ */
+
+export type NodeType = 'trigger' | 'request' | 'lookup' | 'condition' | 'wait' | 'notify' | 'ai';
+export const NODE_TYPES: NodeType[] = [
+  'trigger',
+  'request',
+  'lookup',
+  'condition',
+  'wait',
+  'notify',
+  'ai',
+];
+
+export interface WfNode {
+  id: string;
+  type: NodeType;
+  name: string;
+  x?: number;
+  y?: number;
+  config: Record<string, unknown>;
+}
+export interface WfEdge {
+  from: string;
+  to: string;
+  branch?: string;
+}
+export interface Graph {
+  nodes: WfNode[];
+  edges: WfEdge[];
+}
+
+export interface StepResult {
+  id: string;
+  name: string;
+  type: NodeType;
+  status: 'ok' | 'error' | 'skipped';
+  ms: number;
+  at: string;
+  detail: Record<string, unknown>;
+  error?: string;
+}
+
+export type WfFetch = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
+) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+
+export interface WfDeps {
+  db: Db;
+  cfg: Config;
+  fetch?: WfFetch;
+  mail?: Mailer;
+}
+
+export const LIMITS = {
+  nodes: 40,
+  steps: 60, // steps one run may take (a graph cannot loop, but a long chain is still bounded)
+  waitSeconds: 3600,
+  bodyKept: 4000,
+  timeoutMs: 10_000,
+  retries: 2,
+};
+
+const ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const KEY = /^[a-z][a-z0-9_]{0,31}$/;
+export const slug = (name: string): string => {
+  const s = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return /^[a-z]/.test(s) ? s.slice(0, 32) : `n_${s}`.slice(0, 32);
+};
+
+export const BRANCHES: Record<NodeType, string[]> = {
+  trigger: ['ok'],
+  request: ['ok', 'error'],
+  lookup: ['ok', 'error'],
+  condition: ['yes', 'no'],
+  wait: ['ok'],
+  notify: ['ok', 'error'],
+  ai: ['ok', 'error'],
+};
+const defaultBranch = (t: NodeType): string => (t === 'condition' ? 'yes' : 'ok');
+export const CONDITION_OPS = ['eq', 'ne', 'contains', 'matches', 'empty', 'notempty', 'gt', 'lt'];
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** What is wrong with a workflow, or null. Saved graphs are always checked here, whoever wrote them (the canvas, the API, Terraform). */
+export function validateGraph(g: unknown): string | null {
+  if (!g || typeof g !== 'object') return 'a workflow is a graph with nodes and connections';
+  const { nodes, edges } = g as Graph;
+  if (!Array.isArray(nodes) || !Array.isArray(edges)) return 'a workflow has nodes and edges';
+  if (nodes.length > LIMITS.nodes) return `a workflow can have at most ${LIMITS.nodes} steps`;
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  let triggers = 0;
+  for (const n of nodes) {
+    if (!n || typeof n !== 'object') return 'a step is not readable';
+    if (!ID.test(String(n.id))) return `step id "${String(n.id)}" is not valid`;
+    if (ids.has(n.id)) return `two steps share the id ${n.id}`;
+    ids.add(n.id);
+    if (!NODE_TYPES.includes(n.type)) return `step ${n.id}: unknown kind ${String(n.type)}`;
+    if (n.type === 'trigger') {
+      triggers++;
+      continue;
+    }
+    const name = str(n.name).trim();
+    if (!name) return `a ${n.type} step has no name`;
+    const s = slug(name);
+    if (names.has(s))
+      return `two steps are named "${name}" (names must differ, they become the prefix of what a step returns)`;
+    names.add(s);
+    const c = (n.config ?? {}) as Record<string, unknown>;
+    const bad = checkConfig(n.type, c);
+    if (bad) return `${name}: ${bad}`;
+  }
+  if (triggers !== 1) return 'a workflow needs exactly one trigger';
+  const succ = new Map<string, string[]>();
+  for (const e of edges) {
+    if (!ids.has(e?.from) || !ids.has(e?.to))
+      return 'a connection points at a step that is not there';
+    const from = nodes.find((n) => n.id === e.from)!;
+    const b = e.branch ?? defaultBranch(from.type);
+    if (!BRANCHES[from.type].includes(b)) return `a ${from.type} step has no "${b}" connection`;
+    if (nodes.find((n) => n.id === e.to)!.type === 'trigger')
+      return 'nothing can lead back into the trigger';
+    succ.set(e.from, [...(succ.get(e.from) ?? []), e.to]);
+  }
+  // no loops: a run must always end
+  const state = new Map<string, 1 | 2>();
+  const loops = (id: string): boolean => {
+    if (state.get(id) === 2) return false;
+    if (state.get(id) === 1) return true;
+    state.set(id, 1);
+    for (const t of succ.get(id) ?? []) if (loops(t)) return true;
+    state.set(id, 2);
+    return false;
+  };
+  for (const n of nodes)
+    if (loops(n.id)) return 'connections must not lead back to an earlier step';
+  return null;
+}
+
+function checkConfig(type: NodeType, c: Record<string, unknown>): string | null {
+  if (type === 'request' || type === 'lookup') {
+    const method = str(c.method || (type === 'lookup' ? 'GET' : 'POST')).toUpperCase();
+    if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method))
+      return `method ${method} is not supported`;
+    const url = str(c.url).trim();
+    if (!url) return 'a URL is needed';
+    if (!/^https?:\/\//i.test(url) && !/^\{\{/.test(url))
+      return 'the URL must start with http:// or https://';
+    for (const t of [url, str(c.body), ...headersOf(c).flatMap((h) => [h.name, h.value])]) {
+      const e = badTemplate(t);
+      if (e) return e;
+    }
+    for (const x of extractsOf(c))
+      if (!KEY.test(x.name) || !x.path)
+        return `a value to keep needs a name (lowercase letters, digits, _) and a path`;
+    if (c.retries !== undefined && !(Number(c.retries) >= 0 && Number(c.retries) <= LIMITS.retries))
+      return `retries can be 0 to ${LIMITS.retries}`;
+  } else if (type === 'condition') {
+    if (!CONDITION_OPS.includes(str(c.op))) return 'choose how to compare';
+    if (!str(c.left).trim()) return 'say what to compare';
+    for (const t of [str(c.left), str(c.right)]) {
+      const e = badTemplate(t);
+      if (e) return e;
+    }
+    if (c.op === 'matches') {
+      try {
+        new RegExp(str(c.right));
+      } catch {
+        return 'the pattern is not a valid regular expression';
+      }
+      if (str(c.right).length > 200) return 'the pattern is too long';
+    }
+  } else if (type === 'wait') {
+    const s = Number(c.seconds);
+    if (!(s >= 1 && s <= LIMITS.waitSeconds))
+      return `wait between 1 and ${LIMITS.waitSeconds} seconds`;
+  } else if (type === 'ai') {
+    if (!str(c.prompt).trim()) return 'write what to ask';
+    for (const t of [str(c.prompt), str(c.system)]) {
+      const e = badTemplate(t);
+      if (e) return e;
+    }
+    if (str(c.prompt).length > 6000) return 'the question is too long';
+  } else if (type === 'notify') {
+    if (!/^[0-9a-f-]{36}$/i.test(str(c.channel_id))) return 'choose a channel';
+    if (c.message !== undefined) {
+      const e = badTemplate(str(c.message));
+      if (e) return e;
+    }
+  }
+  return null;
+}
+
+function badTemplate(src: string): string | null {
+  try {
+    render(src, {});
+    return null;
+  } catch (e) {
+    return e instanceof TemplateError ? e.message : String(e);
+  }
+}
+
+const headersOf = (c: Record<string, unknown>): { name: string; value: string }[] =>
+  (Array.isArray(c.headers) ? c.headers : [])
+    .filter((h): h is { name: unknown; value: unknown } => !!h && typeof h === 'object')
+    .map((h) => ({ name: str(h.name), value: str(h.value) }))
+    .filter((h) => h.name);
+const extractsOf = (c: Record<string, unknown>): { name: string; path: string }[] =>
+  (Array.isArray(c.extract) ? c.extract : [])
+    .filter((x): x is { name: unknown; path: unknown } => !!x && typeof x === 'object')
+    .map((x) => ({ name: str(x.name), path: str(x.path) }));
+
+/** a.b[0].c on parsed JSON; anything missing gives undefined */
+export function pick(value: unknown, path: string): unknown {
+  let cur = value;
+  const parts = path.replace(/^\$\.?/, '').match(/[^.[\]]+|\[\d+\]/g) ?? [];
+  for (const p of parts) {
+    if (cur === null || cur === undefined) return undefined;
+    if (p.startsWith('[')) cur = Array.isArray(cur) ? cur[Number(p.slice(1, -1))] : undefined;
+    else if (typeof cur === 'object')
+      cur = Object.hasOwn(cur, p) ? (cur as Record<string, unknown>)[p] : undefined; // never Object.prototype
+    else return undefined;
+  }
+  return cur;
+}
+const text = (v: unknown): string =>
+  v === undefined || v === null
+    ? ''
+    : typeof v === 'string'
+      ? v
+      : typeof v === 'object'
+        ? JSON.stringify(v)
+        : String(v);
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// running
+
+interface RunRow {
+  id: string;
+  workflow_id: string;
+  org_id: string;
+  trigger: string;
+  queue: string[];
+  context: Fields & { _dry?: string };
+  steps: StepResult[];
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function request(
+  deps: WfDeps,
+  node: WfNode,
+  fields: Fields,
+  dry: boolean,
+): Promise<{ out: Fields; result: Omit<StepResult, 'id' | 'name' | 'type' | 'at' | 'ms'> }> {
+  const c = node.config;
+  const method = str(c.method || (node.type === 'lookup' ? 'GET' : 'POST')).toUpperCase();
+  const bodyIsJson = str(c.body_format || 'json') === 'json';
+  const names = new Set<string>();
+  for (const src of [str(c.url), str(c.body), ...headersOf(c).map((h) => h.value)])
+    for (const n of secretRefs(src, null)) names.add(n);
+  const { values, missing, external } = await loadSecretValues(
+    deps.db,
+    deps.cfg,
+    String(fields._org),
+    names,
+  );
+  const shown = {
+    method,
+    url: render(str(c.url), fields, { mode: 'url' }),
+  };
+  if (missing.length && !dry)
+    return {
+      out: {},
+      result: {
+        status: 'error',
+        detail: shown,
+        error: unavailableSecrets(missing, external),
+      },
+    };
+  const real = (t: string, mode: 'text' | 'json' | 'url') =>
+    render(t, fields, { mode, secrets: values });
+  const url = real(str(c.url), 'url');
+  const headers: Record<string, string> = {};
+  for (const h of headersOf(c)) headers[h.name.toLowerCase()] = real(h.value, 'text');
+  const body =
+    ['GET', 'DELETE'].includes(method) || !str(c.body)
+      ? undefined
+      : real(str(c.body), bodyIsJson ? 'json' : 'text');
+  if (body !== undefined && !headers['content-type'])
+    headers['content-type'] = bodyIsJson ? 'application/json' : 'text/plain';
+  const detail: Record<string, unknown> = {
+    ...shown,
+    headers: headersOf(c).map((h) => h.name),
+    body:
+      body === undefined
+        ? undefined
+        : render(str(c.body), fields, { mode: bodyIsJson ? 'json' : 'text' }).slice(
+            0,
+            LIMITS.bodyKept,
+          ),
+  };
+  if (dry) {
+    // nothing is sent: what the step would have kept is shown as a stand-in so the steps after it can be seen
+    const out: Fields = { status: '200', ok: 'true', body: '' };
+    for (const x of extractsOf(c)) out[x.name] = `(${x.name})`;
+    return { out, result: { status: 'skipped', detail: { ...detail, dry_run: true } } };
+  }
+  const dest = await checkDestination(url, deps.cfg.webhookBlockPrivate);
+  if (!dest.ok)
+    return {
+      out: {},
+      result: { status: 'error', detail, error: dest.reason ?? 'that destination is not allowed' },
+    };
+  const f = deps.fetch ?? (fetch as unknown as WfFetch);
+  const tries = 1 + Math.min(LIMITS.retries, Math.max(0, Number(c.retries ?? 1)));
+  let last = '';
+  for (let i = 0; i < tries; i++) {
+    if (i) await sleep(1000 * i);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), LIMITS.timeoutMs);
+    try {
+      const res = await f(url, { method, headers, body, signal: ctl.signal });
+      const raw = (typeof res.text === 'function' ? await res.text().catch(() => '') : '').slice(
+        0,
+        200_000,
+      );
+      const out: Fields = {
+        status: String(res.status),
+        ok: String(res.ok),
+        body: raw.slice(0, LIMITS.bodyKept),
+      };
+      let parsed: unknown;
+      try {
+        parsed = raw ? JSON.parse(raw) : undefined;
+      } catch {
+        /* not JSON: only the text is kept */
+      }
+      const found: Record<string, string> = {};
+      for (const x of extractsOf(c)) {
+        const v = parsed === undefined ? '' : text(pick(parsed, x.path));
+        out[x.name] = v.slice(0, 1000);
+        found[x.name] = out[x.name];
+      }
+      const d = { ...detail, status: res.status, response: raw.slice(0, 1000), kept: found };
+      if (res.ok) return { out, result: { status: 'ok', detail: d } };
+      last = `HTTP ${res.status}`;
+      if (res.status < 500 && res.status !== 429)
+        return { out, result: { status: 'error', detail: d, error: last } };
+    } catch (e) {
+      last = ctl.signal.aborted
+        ? `no answer in ${LIMITS.timeoutMs / 1000} s`
+        : String((e as Error).message ?? e);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return {
+    out: { status: '0', ok: 'false', body: '' },
+    result: { status: 'error', detail, error: last },
+  };
+}
+
+const MATCH = new vm.Script('re.test(s)');
+/** How long one pattern may take on one value. A pattern that backtracks without end would otherwise stop the server. */
+export const MATCH_MS = 50;
+
+/** Whether the pattern matches, or null when it is not a pattern or takes too long. */
+export function safeMatch(pattern: string, value: string): boolean | null {
+  let re: RegExp;
+  try {
+    re = new RegExp(pattern, 'i');
+  } catch {
+    return null;
+  }
+  try {
+    return (
+      MATCH.runInContext(vm.createContext({ re, s: value.slice(0, 2000) }), {
+        timeout: MATCH_MS,
+      }) === true
+    );
+  } catch {
+    return null; // timed out
+  }
+}
+
+export function compare(op: string, left: string, right: string): boolean {
+  switch (op) {
+    case 'eq':
+      return left === right;
+    case 'ne':
+      return left !== right;
+    case 'contains':
+      return left.toLowerCase().includes(right.toLowerCase());
+    case 'matches':
+      return safeMatch(right, left) === true;
+    case 'empty':
+      return left.trim() === '';
+    case 'notempty':
+      return left.trim() !== '';
+    case 'gt':
+      return Number(left) > Number(right);
+    case 'lt':
+      return Number(left) < Number(right);
+  }
+  return false;
+}
+
+async function step(
+  deps: WfDeps,
+  node: WfNode,
+  run: RunRow,
+  dry: boolean,
+): Promise<{ branch: string; result: StepResult; wait?: number }> {
+  const t0 = Date.now();
+  const fields = run.context;
+  const done = (
+    branch: string,
+    r: Omit<StepResult, 'id' | 'name' | 'type' | 'at' | 'ms'>,
+    wait?: number,
+  ) => ({
+    branch,
+    wait,
+    result: {
+      id: node.id,
+      name: node.name,
+      type: node.type,
+      at: new Date(t0).toISOString(),
+      ms: Date.now() - t0,
+      ...r,
+    },
+  });
+  try {
+    if (node.type === 'trigger')
+      return done('ok', { status: 'ok', detail: { alert: fields.state, check: fields.check } });
+    if (node.type === 'request' || node.type === 'lookup') {
+      const { out, result } = await request(deps, node, fields, dry);
+      const p = slug(node.name);
+      for (const [k, v] of Object.entries(out)) fields[`${p}_${k}`] = v;
+      return done(result.status === 'error' ? 'error' : 'ok', result);
+    }
+    if (node.type === 'condition') {
+      const c = node.config;
+      const left = render(str(c.left), fields);
+      // in a pattern, the fields filled in are matched as written: an error message cannot become part of the pattern
+      const right = render(str(c.right), fields, { mode: c.op === 'matches' ? 'regex' : 'text' });
+      const yes = compare(str(c.op), left, right);
+      return done(yes ? 'yes' : 'no', {
+        status: 'ok',
+        detail: { left: left.slice(0, 500), op: c.op, right: right.slice(0, 500), result: yes },
+      });
+    }
+    if (node.type === 'wait') {
+      const s = Math.min(LIMITS.waitSeconds, Math.max(1, Number(node.config.seconds)));
+      return done(
+        'ok',
+        {
+          status: dry ? 'skipped' : 'ok',
+          detail: { seconds: s, stop_if_recovered: !!node.config.stop_if_recovered },
+        },
+        dry ? undefined : s,
+      );
+    }
+    if (node.type === 'ai') {
+      const prompt = render(str(node.config.prompt), fields);
+      const system = node.config.system ? render(str(node.config.system), fields) : undefined;
+      if (dry) {
+        fields[`${slug(node.name)}_text`] = '(the answer)';
+        return done('ok', {
+          status: 'skipped',
+          detail: { dry_run: true, system, prompt: redact(prompt).slice(0, LIMITS.bodyKept) },
+        });
+      }
+      const answer = await ask(deps, run.org_id, prompt, system);
+      fields[`${slug(node.name)}_text`] = answer;
+      return done('ok', {
+        status: 'ok',
+        detail: {
+          prompt: redact(prompt).slice(0, LIMITS.bodyKept),
+          answer: answer.slice(0, LIMITS.bodyKept),
+        },
+      });
+    }
+    // notify
+    const { rows } = await deps.db.query(
+      'SELECT kind, url, sign_secret, settings FROM alert_channels WHERE id = $1 AND org_id = $2 AND enabled',
+      [str(node.config.channel_id), run.org_id],
+    );
+    if (!rows[0])
+      return done('error', {
+        status: 'error',
+        detail: {},
+        error: 'that channel is gone or switched off',
+      });
+    const message = node.config.message
+      ? render(str(node.config.message), fields).slice(0, 2000)
+      : fields.message;
+    if (dry) return done('ok', { status: 'skipped', detail: { dry_run: true, message } });
+    const ev: AlertEvent = {
+      state: fields.state === 'ok' ? 'ok' : 'firing',
+      rule: fields.rule,
+      check: fields.check,
+      agent: fields.agent,
+      message,
+      run: fields.link || undefined,
+      severity: fields.severity,
+      fields: { ...fields, message },
+    };
+    const ch: Channel = { ...(rows[0] as Omit<Channel, 'org_id'>), org_id: run.org_id };
+    const r = await deliver(deps.db, deps.cfg, (deps.fetch ?? fetch) as never, deps.mail, ch, ev);
+    return done(r.delivered ? 'ok' : 'error', {
+      status: r.delivered ? 'ok' : 'error',
+      detail: { message },
+      error: r.error ?? undefined,
+    });
+  } catch (e) {
+    return done(BRANCHES[node.type].includes('error') ? 'error' : 'ok', {
+      status: 'error',
+      detail: {},
+      error: String((e as Error).message ?? e),
+    });
+  }
+}
+
+const next = (g: Graph, node: WfNode, branch: string): string[] =>
+  g.edges
+    .filter((e) => e.from === node.id && (e.branch ?? defaultBranch(node.type)) === branch)
+    .map((e) => e.to);
+
+/**
+ * Runs a workflow from where it is (the start, or after a wait) until it ends or reaches a wait. A step that fails sends the run down its
+ * "error" connection if it has one; a run in which a step failed and nothing handled it is recorded as failed.
+ */
+export async function execute(
+  deps: WfDeps,
+  runId: string,
+  opts: { dry?: boolean } = {},
+): Promise<void> {
+  const { db } = deps;
+  const { rows } = await db.query(
+    `SELECT r.id, r.workflow_id, r.org_id, r.trigger, r.queue, r.context, r.steps, w.graph
+       FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id WHERE r.id = $1`,
+    [runId],
+  );
+  if (!rows[0]) return;
+  const run = rows[0] as RunRow & { graph: Graph };
+  const g = run.graph;
+  const dry = !!opts.dry || run.trigger === 'test';
+  let queue = [...run.queue];
+  let failedUnhandled = false;
+  let guard = run.steps.length;
+  while (queue.length) {
+    const id = queue.shift()!;
+    const node = g.nodes.find((n) => n.id === id);
+    if (!node) continue;
+    if (++guard > LIMITS.steps) {
+      run.steps.push({
+        id: node.id,
+        name: node.name,
+        type: node.type,
+        status: 'error',
+        ms: 0,
+        at: new Date().toISOString(),
+        detail: {},
+        error: `a run stops after ${LIMITS.steps} steps`,
+      });
+      failedUnhandled = true;
+      queue = [];
+      break;
+    }
+    const { branch, result, wait } = await step(deps, node, run, dry);
+    run.steps.push(result);
+    // a test run shows every way a condition can go
+    const to =
+      dry && node.type === 'condition'
+        ? [...next(g, node, 'yes'), ...next(g, node, 'no')]
+        : next(g, node, branch);
+    if (result.status === 'error' && !to.length) failedUnhandled = true;
+    if (wait) {
+      queue.push(...to);
+      // a wait that stops at recovery is remembered on the run, and checked when it resumes
+      await db.query(
+        `UPDATE workflow_runs SET status = 'waiting', resume_at = now() + make_interval(secs => $2), queue = $3, context = $4, steps = $5 WHERE id = $1`,
+        [
+          run.id,
+          wait,
+          JSON.stringify(queue),
+          JSON.stringify({ ...run.context, _stop: node.config.stop_if_recovered ? '1' : '' }),
+          JSON.stringify(run.steps),
+        ],
+      );
+      return;
+    }
+    queue.push(...to);
+  }
+  await db.query(
+    `UPDATE workflow_runs SET status = $2, finished_at = now(), resume_at = NULL, queue = '[]', context = $3, steps = $4 WHERE id = $1`,
+    [
+      run.id,
+      failedUnhandled ? 'failed' : 'done',
+      JSON.stringify(run.context),
+      JSON.stringify(run.steps),
+    ],
+  );
+}
+
+export interface Trigger {
+  orgId: string;
+  ruleId: string;
+  checkId: string;
+  agentId: string;
+  tags: string[];
+  checkType: string;
+  state: 'firing' | 'ok';
+  fields: Fields;
+}
+
+/** Starts every enabled workflow whose scope fits this alert. A workflow already running for the same alert is not started again. */
+export async function startWorkflows(deps: WfDeps, t: Trigger): Promise<number> {
+  const { rows } = await deps.db.query(
+    `SELECT id, graph FROM workflows
+      WHERE enabled AND org_id = $1 AND (on_state = 'both' OR on_state = $2)
+        AND (rule_id IS NULL OR rule_id = $3) AND (check_id IS NULL OR check_id = $4)
+        AND (tag IS NULL OR tag = ANY($5)) AND (check_type IS NULL OR check_type = $6)`,
+    [t.orgId, t.state, t.ruleId, t.checkId, t.tags, t.checkType],
+  );
+  let started = 0;
+  for (const w of rows) {
+    const graph = w.graph as Graph;
+    const trig = graph.nodes.find((n) => n.type === 'trigger');
+    if (!trig) continue;
+    const key = `${t.ruleId}:${t.checkId}:${t.agentId}:${t.state}`;
+    const ins = await deps.db.query(
+      `INSERT INTO workflow_runs (workflow_id, org_id, alert_key, trigger, queue, context)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (workflow_id, alert_key) WHERE trigger <> 'test' AND status IN ('running', 'waiting') DO NOTHING RETURNING id`,
+      [
+        w.id,
+        t.orgId,
+        key,
+        t.state,
+        JSON.stringify([trig.id]),
+        JSON.stringify({
+          ...t.fields,
+          _org: t.orgId,
+          _rule: t.ruleId,
+          _check: t.checkId,
+          _agent: t.agentId,
+        }),
+      ],
+    );
+    if (!ins.rows[0]) continue;
+    started++;
+    void execute(deps, ins.rows[0].id).catch((e) =>
+      console.error('workflow:', (e as Error).message),
+    );
+  }
+  return started;
+}
+
+/** A run with sample data, for trying a workflow on the canvas: nothing is sent, and each step shows what it would have sent. */
+export async function testWorkflow(
+  deps: WfDeps,
+  workflowId: string,
+  orgId: string,
+  state: 'firing' | 'ok' = 'firing',
+): Promise<string | null> {
+  const { rows } = await deps.db.query(
+    'SELECT graph FROM workflows WHERE id = $1 AND org_id = $2',
+    [workflowId, orgId],
+  );
+  const trig = (rows[0]?.graph as Graph | undefined)?.nodes.find((n) => n.type === 'trigger');
+  if (!trig) return null;
+  const ins = await deps.db.query(
+    `INSERT INTO workflow_runs (workflow_id, org_id, alert_key, trigger, queue, context) VALUES ($1, $2, 'test', 'test', $3, $4) RETURNING id`,
+    [
+      workflowId,
+      orgId,
+      JSON.stringify([trig.id]),
+      JSON.stringify({ ...SAMPLE[state], _org: orgId, _rule: '', _check: '', _agent: '' }),
+    ],
+  );
+  await execute(deps, ins.rows[0].id, { dry: true });
+  return ins.rows[0].id as string;
+}
+
+/** Resumes runs whose wait is over, and ends runs that a stopped replica left half way. Called every few seconds by the leader. */
+export async function workflowTick(deps: WfDeps): Promise<number> {
+  const { db } = deps;
+  await db.query(
+    `UPDATE workflow_runs SET status = 'failed', finished_at = now(),
+            steps = steps || jsonb_build_array(jsonb_build_object('id', 'stalled', 'name', 'Stopped', 'type', 'wait', 'status', 'error', 'ms', 0, 'at', now(), 'detail', '{}'::jsonb, 'error', 'the server restarted while this step was running'))
+      WHERE status = 'running' AND started_at < now() - interval '10 minutes' AND resume_at IS NULL AND trigger <> 'test'`,
+  );
+  const { rows } = await db.query(
+    `UPDATE workflow_runs SET status = 'running', resume_at = NULL
+      WHERE id IN (SELECT id FROM workflow_runs WHERE status = 'waiting' AND resume_at <= now() ORDER BY resume_at LIMIT 20 FOR UPDATE SKIP LOCKED)
+      RETURNING id, context, steps, workflow_id`,
+  );
+  for (const r of rows) {
+    const ctx = r.context as Fields & {
+      _stop?: string;
+      _rule?: string;
+      _check?: string;
+      _agent?: string;
+    };
+    if (ctx._stop && ctx._rule && ctx._check && ctx._agent) {
+      const s = await db.query(
+        `SELECT state FROM alert_state WHERE rule_id = $1 AND check_id = $2 AND agent_id = $3`,
+        [ctx._rule, ctx._check, ctx._agent],
+      );
+      if (s.rows[0]?.state !== 'firing') {
+        const steps = [
+          ...(r.steps as StepResult[]),
+          {
+            id: 'recovered',
+            name: 'Stopped',
+            type: 'wait',
+            status: 'ok',
+            ms: 0,
+            at: new Date().toISOString(),
+            detail: { reason: 'the alert recovered while waiting' },
+          },
+        ];
+        await db.query(
+          `UPDATE workflow_runs SET status = 'done', finished_at = now(), queue = '[]', steps = $2 WHERE id = $1`,
+          [r.id, JSON.stringify(steps)],
+        );
+        continue;
+      }
+    }
+    void execute(deps, r.id).catch((e) => console.error('workflow:', (e as Error).message));
+  }
+  return rows.length;
+}

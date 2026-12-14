@@ -1,0 +1,1 @@
+**Sections fold away.** Every section heading on the run, check, device and settings pages has an arrow that folds the section, and the page remembers what you folded for that kind of page. **Collapse all** and **Expand all** appear on pages with several sections.

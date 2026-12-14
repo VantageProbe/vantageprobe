@@ -1,0 +1,1 @@
+Pages that belong together now share one sidebar entry and a tab bar: Agents (Agents, Map, Mesh), Alerts (Alerts, Incidents, Maintenance), Dashboards (Fleet dashboard, Boards), Service levels (SLOs, SLA report), Sharing (Status pages, Snapshots) and Library. The audit log and API reference are tabs of Settings.

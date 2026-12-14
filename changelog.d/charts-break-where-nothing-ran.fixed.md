@@ -1,0 +1,1 @@
+The range strip and the charts no longer draw a line across a stretch in which nothing ran (a check that was paused, an agent that was away): the line breaks where the wait is much longer than the usual spacing, so a gap looks like a gap instead of data.

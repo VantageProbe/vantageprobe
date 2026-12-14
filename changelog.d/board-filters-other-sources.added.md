@@ -1,0 +1,1 @@
+Board filters reach real-user and device widgets too: a Website filter narrows visitor widgets, and a Device group filter narrows device and app widgets. Each widget says when a filter does not apply to it, and a line under the filter bar says what each filter narrows.

@@ -1,0 +1,1 @@
+A check measured from several agents can now be drawn three ways: Together (one line per agent), Split (a chart for each agent on the same time axis and scale, so nothing lies on top of anything) and Spread (the median of the agents with a band from the best to the worst).

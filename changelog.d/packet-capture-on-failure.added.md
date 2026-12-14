@@ -1,0 +1,1 @@
+Checks can keep the packets of a failed run. With "Keep the packets when it fails" ticked, the Linux agent saves the headers of the packets to and from the check's host as `capture.pcap` with the run's evidence, and the Network tab says in a sentence what they show: unanswered, refused, reset or lost. Passing runs keep nothing, and content is never kept.

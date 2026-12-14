@@ -1,0 +1,129 @@
+{{- $d := .Values.agentDefaults }}
+{{- range $a := .Values.agents }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vantageprobe.fullname" $ }}-agent-{{ $a.name }}
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" $ "component" "agent") | nindent 4 }}
+    vantageprobe.io/agent: {{ $a.name | quote }}
+spec:
+  # One pod: the token is the agent's identity, and two pods with one token would be one agent twice.
+  # A new pod starts only after the old one has stopped, so the two never report as the same agent.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "vantageprobe.selectorLabels" (dict "root" $ "component" "agent") | nindent 6 }}
+      vantageprobe.io/agent: {{ $a.name | quote }}
+  template:
+    metadata:
+      labels:
+        {{- include "vantageprobe.selectorLabels" (dict "root" $ "component" "agent") | nindent 8 }}
+        vantageprobe.io/agent: {{ $a.name | quote }}
+        {{- with $d.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $d.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "vantageprobe.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1001
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $d.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $d.terminationGracePeriodSeconds }}
+      containers:
+        - name: agent
+          image: {{ include "vantageprobe.image" (dict "root" $ "component" "agent") | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          env:
+            - name: CONTROL_URL
+              value: {{ include "vantageprobe.controlUrl" $ | quote }}
+            - name: AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  {{- if $a.tokenSecret }}
+                  name: {{ $a.tokenSecret.name }}
+                  key: {{ $a.tokenSecret.key }}
+                  {{- else }}
+                  name: {{ include "vantageprobe.fullname" $ }}-agents
+                  key: {{ $a.name }}
+                  {{- end }}
+            - name: AGENT_NAME
+              value: {{ $a.name | quote }}
+            {{- with $a.site }}
+            - name: AGENT_SITE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: BROWSER_SLOTS
+              value: {{ $a.browserSlots | default $d.browserSlots | quote }}
+            - name: MONITOR_SCREENSHOTS
+              value: {{ $d.screenshots | quote }}
+            - name: TESTS_SYNC
+              value: controlplane
+            - name: BROWSER_SANDBOX
+              value: {{ $d.browserSandbox | quote }}
+            {{- with $d.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            # Ready while the agent has reached the control plane in the last three minutes. It is not a
+            # liveness probe: restarting an agent does not help when the control plane is what is away.
+            exec:
+              command: [agent, healthcheck]
+            periodSeconds: 60
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml ($a.resources | default $d.resources) | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            # The agent binary holds NET_RAW as a file capability, which a process only gains when escalation is allowed. With every
+            # other capability dropped, NET_RAW is all it can ever gain; the image has no setuid programs, so the browsers and tests it starts gain nothing.
+            allowPrivilegeEscalation: {{ $d.netRaw }}
+            capabilities:
+              drop: [ALL]
+              {{- if $d.netRaw }}
+              add: [NET_RAW]
+              {{- end }}
+            {{- with $d.seccompProfile }}
+            seccompProfile:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+          volumeMounts:
+            - { name: spool, mountPath: /spool }
+            - { name: shm, mountPath: /dev/shm }
+      volumes:
+        - name: spool
+          emptyDir:
+            sizeLimit: {{ $d.spoolSize }}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ $d.shmSize }}
+      {{- with ($a.nodeSelector | default $d.nodeSelector) }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $d.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $d.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

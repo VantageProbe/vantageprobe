@@ -1,0 +1,93 @@
+name: Endpoint agent on each OS
+
+# The endpoint agent reads Wi-Fi, gateway, DNS, VPN and load from the operating system. These runs execute the collectors on real
+# Linux, macOS and Windows machines and fail if what they report does not look right.
+on:
+  push:
+    paths: ['agent/**', 'deploy/endpoint/**', '.github/workflows/endpoint-os.yml']
+  pull_request:
+    paths: ['agent/**', 'deploy/endpoint/**', '.github/workflows/endpoint-os.yml']
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Unit tests for the collectors and parsers
+        working-directory: agent
+        run: go test -count=1 -timeout 10m -run 'Endpoint|Parse|Diagnos|NetType|VPN|Wifi|Collector|TestAWindows|TestAMac|TestTheWindows|TestTheAdapters|TestTheNetwork|TestWithoutTheSystem|Top' ./...
+      - name: Build
+        working-directory: agent
+        shell: bash
+        run: go build -o "vantageprobe-agent${{ runner.os == 'Windows' && '.exe' || '' }}" .
+      - name: Version
+        working-directory: agent
+        shell: bash
+        run: ./vantageprobe-agent --version
+      - name: Self-update with real binaries (the running agent replaces its own executable)
+        working-directory: agent
+        run: go test -count=1 -run 'VersionNewer|SelfUpdate|RunningAgentUpdates' -v ./...
+      - name: Installer and uninstaller (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -eu
+          HOME="$(mktemp -d)"
+          export HOME
+          bin="$PWD/agent/vantageprobe-agent"
+          CONTROL_URL=https://vantageprobe.example.invalid ENROLL_TOKEN=enr_ci AGENT_BIN="$bin" NO_START=1 sh deploy/endpoint/install.sh
+          test -x "$HOME/.local/bin/vantageprobe-agent"
+          if [ "$(uname)" = Darwin ]; then f="$HOME/Library/LaunchAgents/com.vantageprobe.endpoint.plist"; grep -q AUTO_UPDATE "$f"; plutil -lint "$f"; else f="$HOME/.config/vantageprobe/endpoint.env"; grep -q '^AUTO_UPDATE=true' "$f"; test "$(stat -c %a "$f")" = 600; fi
+          sh deploy/endpoint/install.sh --uninstall
+          test ! -e "$HOME/.local/bin/vantageprobe-agent"
+          test ! -e "$HOME/Library/LaunchAgents/com.vantageprobe.endpoint.plist"
+      - name: Installer and uninstaller (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'pa\vantageprobe-agent.exe'
+          New-Item -ItemType Directory -Force (Split-Path $exe) | Out-Null
+          Copy-Item agent\vantageprobe-agent.exe $exe
+          .\deploy\endpoint\install-windows.ps1 -ControlUrl https://vantageprobe.example.invalid -EnrollToken enr_ci -Exe $exe
+          if (-not (Get-ScheduledTask -TaskName 'VantageProbe endpoint' -ErrorAction SilentlyContinue)) { throw 'the scheduled task was not created' }
+          $launcher = Get-Content "$env:ProgramData\VantageProbe\run-endpoint.ps1" -Raw
+          if ($launcher -notmatch "AUTO_UPDATE = 'true'") { throw "auto-update is not on in the launcher: $launcher" }
+          .\deploy\endpoint\install-windows.ps1 -Uninstall -Exe $exe
+          if (Get-ScheduledTask -TaskName 'VantageProbe endpoint' -ErrorAction SilentlyContinue) { throw 'the scheduled task is still there' }
+          if (Test-Path $exe) { throw 'the program was not removed' }
+          if (Test-Path "$env:ProgramData\VantageProbe\run-endpoint.ps1") { throw 'the launcher was not removed' }
+      - name: macOS installer package
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          stage="$(mktemp -d)"; mkdir -p "$stage/root/usr/local/bin"
+          cp agent/vantageprobe-agent "$stage/root/usr/local/bin/vantageprobe-agent"
+          pkgbuild --root "$stage/root" --identifier com.vantageprobe.agent --version 0.0.0 --install-location / "$stage/vantageprobe-agent.pkg"
+          pkgutil --payload-files "$stage/vantageprobe-agent.pkg" | grep -q 'usr/local/bin/vantageprobe-agent'
+      - name: Run the collectors on this machine
+        working-directory: agent
+        shell: bash
+        run: |
+          start=$(date +%s)
+          ./vantageprobe-agent probe | tee probe.json
+          node ../deploy/endpoint/check-probe.mjs < probe.json
+          took=$(( $(date +%s) - start ))
+          echo "one reading took ${took}s"
+          # a check-in that starts a handful of PowerShells took over 40 s on a real Windows runner; a reading must stay cheap on every system
+          test "$took" -le 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-${{ runner.os }}
+          path: agent/probe.json

@@ -291,7 +291,7 @@ export class Session {
 /** Save and deploy as the control plane does: validate the steps, write the steps file and the generated spec into the tests repository, commit. */
 export async function createRepo() {
   const seed = tmp('conf-seed-');
-  for (const f of ['vantageprobe-steps.ts', 'monitor-fixture.ts', 'playwright.config.ts', 'package.json', 'tsconfig.json']) fs.copyFileSync(path.join(testsDir, f), path.join(seed, f));
+  for (const f of ['vantageprobe-steps.ts', 'monitor-fixture.ts', 'quality.ts', 'playwright.config.ts', 'package.json', 'tsconfig.json']) fs.copyFileSync(path.join(testsDir, f), path.join(seed, f));
   process.env.TESTS_SEED_DIR = seed;
   const repoDir = tmp('conf-repo-');
   const repo = new cp.TestRepo(repoDir);

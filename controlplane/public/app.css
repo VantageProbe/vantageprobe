@@ -1109,6 +1109,8 @@ table {
   border-collapse: collapse;
   width: 100%;
   font-size: 13.5px;
+  /* hidden labels (.sr) inside a table that scrolls in its card are placed against the table, so they scroll and are clipped with it instead of widening the page */
+  position: relative;
 }
 th,
 td {

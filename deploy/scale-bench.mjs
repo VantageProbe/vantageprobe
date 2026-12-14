@@ -110,8 +110,8 @@ if (
   (await db.query("SELECT count(*)::int AS n FROM hops")).rows[0].n === 0 &&
   N_RUNS > 0
 ) {
-  await db.query(`INSERT INTO hops (run_uid, hop, ip, loss_pct, avg_ms, asn, org)
-    SELECT r.uid, h, '198.51.' || (h * 7 % 255) || '.' || (abs(hashtext(r.uid)) % 255), CASE WHEN random() < 0.03 THEN 20 ELSE 0 END, h * 3 + random() * 5,
+  await db.query(`INSERT INTO hops (run_uid, org_id, ts, hop, ip, loss_pct, avg_ms, asn, org)
+    SELECT r.uid, r.org_id, r.ts, h, '198.51.' || (h * 7 % 255) || '.' || (abs(hashtext(r.uid)) % 255), CASE WHEN random() < 0.03 THEN 20 ELSE 0 END, h * 3 + random() * 5,
            64500 + (abs(hashtext(r.uid)) + h) % 60, 'NET-' || ((abs(hashtext(r.uid)) + h) % 60)
       FROM runs r, generate_series(1, 8) h WHERE r.ts > now() - interval '7 days' AND abs(hashtext(r.uid)) % 5 = 0`);
   await db.query(

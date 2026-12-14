@@ -18,7 +18,7 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  OWNER: ${{ github.repository_owner }}
+  # OWNER is set in each job that publishes, lower-cased: registry addresses must be lower case and the owner may not be.
   PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') }}
   RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-dryrun' }}
 
@@ -55,6 +55,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+      - name: Registry owner in lower case
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - if: env.PUBLISH == 'true'
         uses: docker/login-action@v3
         with: { registry: '${{ env.REGISTRY }}', username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
@@ -167,6 +169,8 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.4   # the same Helm CI tests the chart with
+      - name: Registry owner in lower case
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - name: Lint and test the chart
         run: |
           set -eu

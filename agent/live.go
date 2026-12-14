@@ -136,8 +136,7 @@ func (a *Agent) watchCancel(ctx context.Context, jobID int64, onCancel func()) (
 				return
 			case <-ctx.Done():
 				return
-			case <-kick:
-				asked = time.Time{}
+			case <-kick: // asked now, whatever the last answer was
 			case <-t.C:
 				if a.ch.up() && time.Since(asked) < channelSafetyAsk {
 					continue
@@ -189,8 +188,7 @@ func (a *Agent) watchViewer(ctx context.Context, jobID int64, dir, first string,
 				return
 			case <-ctx.Done():
 				return
-			case <-kick: // someone has just opened the run's page
-				asked = time.Time{}
+			case <-kick: // someone has just opened the run's page: ask now
 			case <-t.C:
 				if a.ch.up() && time.Since(asked) < channelSafetyAsk {
 					continue

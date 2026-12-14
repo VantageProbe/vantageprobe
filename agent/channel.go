@@ -337,9 +337,17 @@ func dialChannel(ctx context.Context, controlURL, token string) (*wsClient, erro
 	}
 	got := make(chan answer, 1)
 	go func() {
-		resp, err := channelClient().Do(req)
+		resp, err := channelClient().Do(req) //nolint:bodyclose // handed over on got: closed below, or by closeLate when nobody waits any more
 		got <- answer{resp, err}
 	}()
+	// an answer that comes after we stopped waiting is closed, so its connection is not left open
+	closeLate := func() {
+		go func() {
+			if r := <-got; r.resp != nil {
+				_ = r.resp.Body.Close()
+			}
+		}()
+	}
 	var resp *http.Response
 	select {
 	case r := <-got:
@@ -348,8 +356,10 @@ func dialChannel(ctx context.Context, controlURL, token string) (*wsClient, erro
 		}
 		resp = r.resp
 	case <-time.After(20 * time.Second):
+		closeLate()
 		return nil, errors.New("no answer within 20 seconds")
 	case <-ctx.Done():
+		closeLate()
 		return nil, ctx.Err()
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {

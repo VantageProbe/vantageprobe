@@ -77,7 +77,7 @@ func capIPHeader(p []byte) (src, dst netip.Addr, proto byte, payload int, ok boo
 // add keeps a packet when it is to or from one of the addresses being watched. It is cut to the headers first, and a copy is kept, since the caller reuses its buffer.
 func (c *capture) add(at time.Time, p []byte, wire int, out bool) {
 	src, dst, _, _, ok := capIPHeader(p)
-	if !ok || !(c.ips[src.Unmap()] || c.ips[dst.Unmap()]) {
+	if !ok || (!c.ips[src.Unmap()] && !c.ips[dst.Unmap()]) {
 		return
 	}
 	n := len(p)

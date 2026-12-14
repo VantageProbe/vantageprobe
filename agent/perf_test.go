@@ -265,3 +265,28 @@ func TestVoiceDelayShowsWhichDirectionIsSlow(t *testing.T) {
 		t.Fatalf("the slow way back must show: forward spread %.1f ms, return spread %.1f ms", st.FwdSpreadMs, st.RetSpreadMs)
 	}
 }
+
+// With port 0 the responder takes a free UDP port and then needs the same number for TCP, which something else can hold:
+// it must try another pair, not fail (CI saw "bind: address already in use").
+func TestResponderFindsAPortFreeForBoth(t *testing.T) {
+	var held []net.Listener
+	t.Cleanup(func() {
+		for _, l := range held {
+			l.Close()
+		}
+	})
+	for i := 0; i < 4000; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			break
+		}
+		held = append(held, l)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for i := 0; i < 500; i++ {
+		if _, err := ServeEcho(ctx, "127.0.0.1:0", ""); err != nil {
+			t.Fatalf("start %d, with %d TCP ports taken: %v", i, len(held), err)
+		}
+	}
+}

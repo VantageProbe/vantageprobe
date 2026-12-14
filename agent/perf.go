@@ -145,18 +145,38 @@ func ServeEcho(ctx context.Context, addr, key string) (string, error) {
 	return ServeEchoKeys(ctx, addr, newKeySet(key))
 }
 
+// listenBoth opens UDP and TCP on the same port. With port 0 the system picks a free UDP port, and the
+// same number can already be taken for TCP by something else: then it tries another pair.
+func listenBoth(addr string) (net.PacketConn, net.Listener, error) {
+	host, want, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	tries := 1
+	if want == "0" {
+		tries = 20
+	}
+	for i := 1; ; i++ {
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		_, port, _ := net.SplitHostPort(pc.LocalAddr().String())
+		tl, err := net.Listen("tcp", net.JoinHostPort(host, port))
+		if err == nil {
+			return pc, tl, nil
+		}
+		pc.Close()
+		if i >= tries {
+			return nil, nil, err
+		}
+	}
+}
+
 // ServeEchoKeys is ServeEcho with a set of keys that can change while it runs.
 func ServeEchoKeys(ctx context.Context, addr string, keys *keySet) (string, error) {
-	pc, err := net.ListenPacket("udp", addr)
+	pc, tl, err := listenBoth(addr)
 	if err != nil {
-		return "", err
-	}
-	bound := pc.LocalAddr().String()
-	_, port, _ := net.SplitHostPort(bound)
-	host, _, _ := net.SplitHostPort(addr)
-	tl, err := net.Listen("tcp", net.JoinHostPort(host, port))
-	if err != nil {
-		pc.Close()
 		return "", err
 	}
 	var counts sessions
@@ -192,7 +212,7 @@ func ServeEchoKeys(ctx context.Context, addr string, keys *keySet) (string, erro
 			go serveThroughput(c, keys)
 		}
 	}()
-	return bound, nil
+	return pc.LocalAddr().String(), nil
 }
 
 // Wire format of a TCP test: magic(4) keytag(8) mode(1: 'S' client sends, 'R' client receives)

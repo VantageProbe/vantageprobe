@@ -1,1 +1,0 @@
-`TRACE_DEBUG=1` makes the agent log, for each native trace, the last hops' probes and every TCP packet from the destination that could not be matched to a probe, to diagnose a trace that shows loss other tools do not.

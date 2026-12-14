@@ -1,1 +1,0 @@
-Voice checks count replies that arrive later than a 60 ms playout buffer as discarded, report `discards` and `discard_pct`, count them toward the estimated MOS, and can fail above a late-packet discard limit.

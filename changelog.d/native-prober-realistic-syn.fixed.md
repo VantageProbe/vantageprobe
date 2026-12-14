@@ -1,1 +1,0 @@
-The native prober's TCP probes now look like the SYN a Linux host sends (don't-fragment, MSS, SACK, timestamps and window scale options, a full window). A bare option-less SYN is dropped by some firewalls and edge routers, which hid routers that `mtr` could see.

@@ -1,1 +1,0 @@
-`vantageprobe-agent trace <target>` runs the built-in prober and mtr one after the other from the network the agent runs in, says whether that is a container, and (with the built-in prober) logs per hop how many probes were sent and who answered, plus ICMP errors and TCP packets from the destination that it could not match to a probe.

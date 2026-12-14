@@ -1,1 +1,0 @@
-An alert for one location now says how the other locations are doing ("The other 2 locations are passing" or "1 of the other 2 locations is failing too"), and the chart tooltip on a check with several agents lists them worst first, with a failed run shown as "Failed".

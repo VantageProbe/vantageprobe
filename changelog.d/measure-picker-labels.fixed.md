@@ -1,1 +1,0 @@
-On a check's Performance chart the measure picker no longer files "step succeeded" and similar percentages under "Loss": they are listed as "Share of runs", after the times and counts. The Network chart keeps "Loss" first.

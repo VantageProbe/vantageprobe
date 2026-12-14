@@ -1,1 +1,0 @@
-Opening a Playwright trace from a run no longer lands on a blank page when VantageProbe is reached over plain HTTP. Browsers run the trace viewer only over HTTPS or on localhost; on plain HTTP the page now says so, offers the trace to download, and names two ways to open it (trace.playwright.dev, which reads the file in the browser, or `npx playwright show-trace`).

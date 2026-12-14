@@ -1,1 +1,0 @@
-A run's timing card is one table: each phase with its time, its share of the run, its usual time on that location (median of the last 7 days, at least 10 runs) and the change, with real changes (at least 50 ms and 30% over) set apart from noise.

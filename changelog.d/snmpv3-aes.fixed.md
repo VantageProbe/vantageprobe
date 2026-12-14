@@ -1,1 +1,0 @@
-**SNMPv3 checks with AES privacy work again.** A code cleanup had stopped the agent from encrypting and decrypting AES traffic, so such checks reported "no SNMP response" from devices that were up. DES privacy and checks without privacy were not affected. A new test now checks that both ciphers actually change the data and give it back.

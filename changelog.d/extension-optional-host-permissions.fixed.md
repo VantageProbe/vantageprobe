@@ -1,1 +1,0 @@
-The app experience browser extension can now ask to be allowed on a domain: its manifest declared only http and https hosts as optional, and the domain patterns it requests use any scheme, so the browser refused with "Only permissions specified in the manifest may be requested".

@@ -1,1 +1,0 @@
-Recording on an agent no longer disturbs its scheduled browser checks: the recorder lists agents freest first and says what each would cost, and the scheduler starts no browser check on an agent someone is recording on (a check for a whole site goes to another agent there).

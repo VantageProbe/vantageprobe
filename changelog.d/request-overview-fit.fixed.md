@@ -1,1 +1,0 @@
-The overview of a run's requests no longer grows out of its strip and over the request table when a page fires hundreds of requests at once: they share a fixed number of rows and the strip clips what it draws.

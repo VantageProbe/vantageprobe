@@ -1,1 +1,0 @@
-The transaction view no longer says "25 failed" and then shows nothing when filtered to errors. Requests that were answered with an error and requests that got no answer at all are counted and listed separately, the real totals are kept even when only the first few are listed, and the page explains why a request with no answer has no row in the waterfall.

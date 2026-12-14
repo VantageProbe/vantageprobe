@@ -1,1 +1,0 @@
-The test of a browser check is chosen from a real list of the tests in the repository, with every test in it. Before, it was a suggestion box that only showed tests matching what was already typed, so a check that already named a test showed no others. "Another file…" still lets you name one that is not in the list.

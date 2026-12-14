@@ -1,1 +1,0 @@
-Check types read as names, not stored values: HTTP, TCP, DNS, SSL certificate, PostgreSQL, WebSocket, gRPC, Domain expiry and so on, in the type picker, the checks list, filter tabs, headers, reports and dashboards. The type filter only lists types the team uses.

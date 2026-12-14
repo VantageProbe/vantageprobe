@@ -1,1 +1,0 @@
-Browser settings, for the team or one check: location, user agent, extra request headers, HTTP sign-in, hosts to block (third-party scripts, ads, analytics) and host addresses instead of DNS. A setting that cannot be used is refused with the reason, instead of being dropped without a word. Browser settings in the team defaults may now use secrets.

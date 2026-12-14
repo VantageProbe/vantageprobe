@@ -1,1 +1,0 @@
-Browser tests can type a code sent by text message or email: a new step, *Type a code from a text or email*, reads it from a message inbox (Library › Message inboxes) that Twilio, Mailgun, Postmark, SendGrid or any service posting JSON, a form or text delivers to. Only messages that arrived after the test began are used, each code once.

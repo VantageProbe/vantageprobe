@@ -1,1 +1,0 @@
-Browser test steps wait for the requests a step started (fetch and XMLHttpRequest, up to 5 seconds) and for the load event after going to a page, so a click on a page that updates a moment later is no longer lost to the next step.

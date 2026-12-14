@@ -1,1 +1,0 @@
-Agent mesh is in the check type list again. It had been left out of the picker, so the Mesh page sent you to a type you could not choose. The Mesh page now has a button that opens the new check form on it, and `/checks/new?type=<kind>` opens the form on any kind.

@@ -1,1 +1,0 @@
-A Copy button on every token, link and command the interface shows once (enrollment and agent tokens, install commands, API tokens, snapshot and 2FA links, recovery codes, SCIM and heartbeat values, trace ids). It also works on plain http addresses.

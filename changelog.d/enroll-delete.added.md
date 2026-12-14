@@ -1,1 +1,0 @@
-**Revoked enrollment tokens and disabled or quiet devices can be deleted.** A revoked token has a **Delete** button on Enroll devices (an active one is revoked first), and the device list offers **Delete** for a device that is disabled or has stopped reporting, so an old name no longer lingers. Devices that enrolled with a deleted token keep working.

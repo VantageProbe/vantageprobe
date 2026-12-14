@@ -1,1 +1,0 @@
-The check form's "insert a variable or secret" row is now a search with a short list, so a team with hundreds of names no longer gets a wall of buttons. The check page no longer lists variables and secrets; they live in the edit form only.

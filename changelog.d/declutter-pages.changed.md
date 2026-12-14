@@ -1,1 +1,0 @@
-Lighter pages: the checks list filters by type, group and tag from one row of menus; the experience score is one line; empty "request and response" and evidence sections are a single line; repeated chart hints are gone; zero counts are not shown on tabs; the assistant button is a small round button that names itself on hover.

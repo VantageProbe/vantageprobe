@@ -1,1 +1,0 @@
-Real-user reports are kept 30 days by default (was 14), so the 30-day views show a full month. Explore says when a period is longer than a source is kept on the server, and which setting keeps it longer.

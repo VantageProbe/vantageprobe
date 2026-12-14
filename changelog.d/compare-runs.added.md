@@ -1,1 +1,0 @@
-Compare a run with the last good one (or any other run of its check): what changed, edits and change markers in between, every fact, step, path hop and response header side by side, with the differences marked.

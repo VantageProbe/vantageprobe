@@ -1,1 +1,0 @@
-Trying steps in the live browser starts each run in a clean browser by default (no cookies, storage or basket) and replays from the first step, so a pop-up that shows once, or an item already in the cart, shows again. Untick it to try a step on the page as it stands; *Start over* opens a clean browser.

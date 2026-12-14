@@ -1,1 +1,0 @@
-Incidents no longer miss the newest outages on a busy installation: the page read at most 100,000 runs from the last 24 hours, oldest first, so the latest ones could be cut off. It now reads every check and agent in the window, and the full runs only of those that failed.

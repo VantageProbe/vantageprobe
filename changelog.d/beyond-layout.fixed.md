@@ -1,1 +1,0 @@
-Demo browser runs carry web vitals, so a check's own 75th percentile shows beside real visitors'. A board's Arrange bar stays hidden until Arrange is chosen, and the real-users card on a check stacks when its table needs the width.

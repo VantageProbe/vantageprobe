@@ -1,1 +1,0 @@
-A path traced from several flows is now drawn from the flow that got the most routers to answer, not from whichever flow went first, so a flow that happened to take a broken branch no longer replaces the path (and the routes the other flows found) with a thinner trace.

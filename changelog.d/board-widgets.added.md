@@ -1,1 +1,0 @@
-Boards gain three widgets: any measure from Explore (packet loss, jitter, phases, web vitals, real users, devices, apps; as lines, a worst-first list or one number), a map of each place's health, and agent health. Filters for site, agent, group and tag narrow a whole board, and Explore can add its question to a board.

@@ -1,1 +1,0 @@
-Charts read more clearly: several measures are drawn for one place at a time (with a line saying which), y axes fall on round steps, step regressions use the same stage names as the rest of the app, and the request table keeps sizes on one line.

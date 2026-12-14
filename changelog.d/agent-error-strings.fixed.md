@@ -1,1 +1,0 @@
-The agent's remaining capitalised error messages (Google, Vault, Conjur, Secret Manager sign-in and answers) now read as plain sentences, which clears the lint warnings that were failing the agent job.

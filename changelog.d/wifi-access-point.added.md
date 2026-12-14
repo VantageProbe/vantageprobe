@@ -1,1 +1,0 @@
-Endpoint agents report which Wi-Fi access point a device is attached to. The device page lists each move to another access point on the same network, with the signal before and after, and says when a device keeps moving back and forth.

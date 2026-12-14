@@ -1,1 +1,0 @@
-Picking a run on a check page (chart, Runs, Latest from each agent) updates the page in place instead of opening the run; the address of an HTTP or API run opens the check page with that run picked, as for a browser run. An API run no longer shows its steps three times. HTTP phases are drawn as one bar above the table, in the same colours as the history chart.

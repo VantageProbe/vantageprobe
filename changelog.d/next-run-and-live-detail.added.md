@@ -1,1 +1,0 @@
-A check's page counts down to its next scheduled run, and while a scheduled run is going says which agent runs it and for how long (`GET /checks/:id/schedule`). The Run now page shows each run's stages with their times, the time used against the check's limit, the wait for the agent and the step running now.

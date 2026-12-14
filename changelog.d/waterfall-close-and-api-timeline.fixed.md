@@ -1,1 +1,0 @@
-Clicking outside a request's details in the waterfall closes them (clicking another row shows that request instead). An API run shows its steps end to end on one timeline, each as wide as its time, and every step card has an edge in the same colour (failed steps are red; green and red are not used for the others). The step cards no longer run off the side of a phone.

@@ -1,1 +1,0 @@
-Agents report what they cost to run: their own memory and CPU, measured by the agent and shown as **Agent uses** on the agent and device pages (and in `whatsent`). The agent keeps itself under a soft memory limit, 90% of its container's limit by default, or `AGENT_MEMORY_LIMIT_MB` / `GOMEMLIMIT`; `AGENT_CPUS` caps its cores.

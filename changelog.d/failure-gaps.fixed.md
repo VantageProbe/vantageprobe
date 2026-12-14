@@ -1,1 +1,0 @@
-A failed run is a gap in the response-time line, and in the strip above the chart a stretch with a failure has no value, so the line stops where the red band starts instead of running on under it as if the check had passed.

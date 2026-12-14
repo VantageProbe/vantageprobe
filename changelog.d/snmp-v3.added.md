@@ -1,1 +1,0 @@
-SNMP checks speak version 3: a user with no passwords, with an authentication password (MD5, SHA-1 or SHA-2) or with authentication and privacy (AES-128 or DES), and failures say which part was wrong.

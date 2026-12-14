@@ -1,1 +1,0 @@
-**Evidence by type.** Settings → Storage now shows, for site administrators, what stored evidence is made of (videos, traces, screenshots, the report viewer app, the report page and data) and how much of it repeats across runs, so a decision about trimming or sharing rests on your own numbers. Sizes under 10 MB are shown with a decimal, and in KB below 1 MB.

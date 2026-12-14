@@ -1,1 +1,0 @@
-The Network tab chart opens on packet loss (the destination's, and the proxy's beside it when the check goes through one) instead of response time. A measure list adds jitter, hop count, and the proxy's latency and jitter; clicking a point shows that run's path and where the loss began.

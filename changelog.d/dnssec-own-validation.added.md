@@ -1,1 +1,0 @@
-DNSSEC checks can validate the chain of trust themselves, from the root trust anchors down to the signed answer, instead of relying on the resolver's validated flag. It is a setting on the check, off unless you turn it on.

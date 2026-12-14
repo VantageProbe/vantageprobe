@@ -1,1 +1,0 @@
-**The Checks page and `GET /checks` are about 30 times faster with many checks.** The success and flaky rates were computed with several subqueries per check, which took about 1.4 seconds at 1,800 checks; one pass over the last week now gives the same numbers in about 40 milliseconds.

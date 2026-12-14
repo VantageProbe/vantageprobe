@@ -1,1 +1,0 @@
-A copied check that is renamed stops carrying the old name: its identifier follows the new name, and alert messages, the alert list, dashboard widgets, the Runs list, its check filter and the run page show the check's current name.

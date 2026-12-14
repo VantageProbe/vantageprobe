@@ -1,1 +1,0 @@
-Picking a run in place now shows its times in your own time zone like the rest of the page (they showed the server's UTC text before), and the performance gate runs after the other CI jobs so it measures a quiet machine.

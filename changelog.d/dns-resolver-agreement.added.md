@@ -1,1 +1,0 @@
-A DNS check that compares resolvers can now be told how much they must agree: every answer the same, at least one answer in common (for names behind a CDN or round robin), or just that each one answers.

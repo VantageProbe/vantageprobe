@@ -1,1 +1,0 @@
-The browser extension now works with browsers that send no Origin when an extension calls the local agent (Edge): after a 403 it repeats the call once with an X-VantageProbe-Extension header, which the agent accepts only when no Origin is present. A web page cannot use it.

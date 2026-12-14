@@ -1,1 +1,0 @@
-Behind a proxy, the time the proxy takes to open a tunnel to an https server is its own phase (*Proxy tunnel*) and no longer counted as waiting for the server, and the run shows the proxy's address instead of presenting it as the address that answered. Failures behind a proxy name the proxy: it could not be looked up or reached, or it did not open a tunnel to the server.

@@ -1,1 +1,0 @@
-The browser settings are laid out in five sections (browser and device, what each run keeps, time limits, network and proxy, sign-in and headers). Each row says whether it is set here or what it inherits from the team or the built-in value, a choice of a few is one click, a Reset goes back to the inherited value, and each section counts what it sets.

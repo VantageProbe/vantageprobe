@@ -1,1 +1,0 @@
-The sample data now includes three days of real visitors to the demo shop, employee laptops using two demo apps, and a ready-made "Service overview (demo)" board, so the checkout check's "Beyond your agents" card, the Apps page and boards all show something before you set anything up. Removing the sample data removes these too.

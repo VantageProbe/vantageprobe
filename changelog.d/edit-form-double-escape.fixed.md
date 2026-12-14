@@ -1,1 +1,0 @@
-The check edit form no longer shows an address or a setting with `&`, quotes or angle brackets as `&amp;` and friends, and saving it no longer writes that text into the check: a target such as `https://example.com/?a=1&b=2` now comes back exactly as saved.

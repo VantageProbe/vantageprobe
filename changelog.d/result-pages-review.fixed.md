@@ -1,1 +1,0 @@
-Heartbeat checks no longer offer run links that led nowhere, SNMP results show a dash instead of NaN for a missing figure and drop the empty OID column, and the measure picker hint only mentions phases when there are several.

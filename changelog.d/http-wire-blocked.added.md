@@ -1,1 +1,0 @@
-HTTP checks now report the bytes that crossed the wire, the download rate and the time spent sending the request, and browser waterfalls show blocked time (a request waiting in the browser before it could start) with a page-level download rate.

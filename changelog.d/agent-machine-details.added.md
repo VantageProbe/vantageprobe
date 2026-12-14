@@ -1,1 +1,0 @@
-The Agents page now shows what each agent runs on: operating system and kernel, hardware, processor, memory (and a container's limit), disk, whether it is a container, when it started, and every address it has, internal ones included, grouped by interface. The agent reports it with its first check-in and every six hours, without serial numbers or MAC addresses.

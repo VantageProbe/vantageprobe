@@ -173,6 +173,9 @@ export async function migrate(pool: ScopedPool): Promise<string[]> {
       if (done.rowCount) continue;
       await client.query('BEGIN');
       try {
+        // Fail fast on contested DDL during a rolling upgrade instead of stalling writers.
+        // SET LOCAL so the timeout ends with this transaction and never leaks into the pool.
+        await client.query(`SET LOCAL lock_timeout = '5s'`);
         await client.query(fs.readFileSync(path.join(dir, f), 'utf8'));
         await client.query('INSERT INTO schema_migrations (name) VALUES ($1)', [f]);
         await client.query('COMMIT');
@@ -183,6 +186,8 @@ export async function migrate(pool: ScopedPool): Promise<string[]> {
       }
     }
   } finally {
+    // Belt and braces: never return a migrate client to the pool with a session lock_timeout.
+    await client.query('RESET lock_timeout').catch(() => undefined);
     await client.query('SELECT pg_advisory_unlock(727274)').catch(() => undefined);
     client.release();
   }
@@ -192,6 +197,12 @@ export async function migrate(pool: ScopedPool): Promise<string[]> {
       'row-level security is not active: team isolation relies on query filters only (see migration 011)',
     );
   return applied;
+}
+
+/** Looks at this pool's connection and records whether row-level security is active for it (a pool that did not run the migrations calls this itself). */
+export async function detectRls(pool: ScopedPool): Promise<boolean> {
+  pool.rls = await rlsAvailable(pool);
+  return pool.rls;
 }
 
 /** True when the restricted role exists and this connection may switch to it. */

@@ -1,0 +1,1 @@
+Secrets saved before they were bound to their team are now re-encrypted at every start (this used to happen only when `SECRETS_KEY_PREVIOUS` was set), and `SECRETS_LEGACY_READ=off` refuses the old form.

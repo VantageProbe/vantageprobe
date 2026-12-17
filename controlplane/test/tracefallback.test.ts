@@ -42,7 +42,10 @@ describe('the trace viewer over plain HTTP', () => {
     uid = (await ctx.db.query(`SELECT uid FROM runs ORDER BY ts DESC LIMIT 1`)).rows[0].uid;
     const dir = path.join(ctx.cfg.artifactDir, uid, 'html', 'trace');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'index.html'), VIEWER);
+    fs.writeFileSync(
+      path.join(dir, 'index.html'),
+      VIEWER.replace('Playwright Trace Viewer', 'agent-copy'),
+    );
     fs.writeFileSync(path.join(dir, 'other.html'), VIEWER);
   });
   after(async () => {
@@ -56,7 +59,7 @@ describe('the trace viewer over plain HTTP', () => {
     assert.equal(r.statusCode, 200);
     assert.match(String(r.headers['content-type']), /text\/html/);
     assert.match(r.body, /The trace viewer needs HTTPS/);
-    assert.match(r.body, /\.\/index\.js/);
+    assert.doesNotMatch(r.body, /agent-copy/, 'the shipped viewer is served, not the agent’s copy');
     const o = await ctx.app.inject({
       url: `/artifacts/${uid}/html/trace/other.html`,
       headers: ADMIN,

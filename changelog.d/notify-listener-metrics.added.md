@@ -1,0 +1,1 @@
+**NOTIFY listener and skipped-drop metrics.** Each replica exports `vantageprobe_notify_listener_up` for the jobs and changes listeners, reports them on `/readyz` without failing ready when they are down, and counts partition drops deferred by lock timeout as `vantageprobe_partition_drops_skipped_total`.

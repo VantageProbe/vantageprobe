@@ -53,6 +53,13 @@ service:
   port: 8080
   annotations: {}
 
+# Restricts the bundled database to the control plane pods. Needs a CNI that enforces NetworkPolicy.
+networkPolicy:
+  enabled: false
+  # With the policy on, also stop the control plane pods from reaching the cloud metadata address (169.254.0.0/16, fd00:ec2::254).
+  # Turn it off if something in the cluster legitimately needs it from there.
+  blockMetadata: true
+
 ingress:
   enabled: false
   className: ""
@@ -82,6 +89,9 @@ config:
   ADMIN_USER: admin
   LOG_LEVEL: info
   RLS_REQUIRED: "true"
+  # Which peers may say, with X-Forwarded-For, who the client is. An ingress controller runs inside the cluster on a private
+  # address, so the private ranges are named here; narrow this to your ingress controller's pod range when you can.
+  TRUSTED_PROXIES: "loopback,linklocal,uniquelocal"
   RUN_RETENTION_DAYS: "90"
   ARTIFACT_RETENTION_DAYS: "14"
   # Evidence in an S3-compatible bucket instead of the volume below (required for several replicas):
@@ -101,6 +111,8 @@ secrets:
   SECRETS_KEY_PREVIOUS: ""
   # The database address. Not needed with postgresql.enabled or an existingSecret that holds it.
   DATABASE_URL: ""
+  # Optional: an owner connection used only to run migrations at start, so DATABASE_URL can be a role that owns nothing (docs/operations.md, "Running as a least-privileged role").
+  DATABASE_ADMIN_URL: ""
   METRICS_TOKEN: ""
   AUTH_PROXY_SECRET: ""
   OIDC_CLIENT_SECRET: ""

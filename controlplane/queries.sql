@@ -85,13 +85,14 @@ WHERE c.id = j.check_id
     OR (j.status = 'leased'  AND j.lease_expires < now()));
 
 -- name: lease
--- $1 = agent id, $2 = whether the agent has a free browser slot. Returns zero or one row; safe with many concurrent pollers.
+-- $1 = agent id, $2 = whether the agent has a free browser slot, $3 = whether it only has room for browser tests (its other slots are all
+-- taken, so anything else would only wait with its lease running). Returns zero or one row; safe with many concurrent pollers.
 -- A browser test stays queued (pending) while the agent is busy with another, instead of starting at the same time and slowing both.
 UPDATE jobs
 SET status = 'leased', leased_at = now(),
     lease_expires = now() + make_interval(secs => COALESCE(jobs.timeout_seconds, c.timeout_seconds) + 60)
 FROM (SELECT j.id FROM jobs j JOIN checks c2 ON c2.id = j.check_id
-      WHERE j.agent_id = $1 AND j.status = 'pending' AND ($2::boolean OR c2.type <> 'browser')
+      WHERE j.agent_id = $1 AND j.status = 'pending' AND ($2::boolean OR c2.type <> 'browser') AND (NOT $3::boolean OR c2.type = 'browser' OR j.manual)
       ORDER BY j.manual DESC, j.scheduled_for LIMIT 1
       FOR UPDATE OF j SKIP LOCKED) s, checks c
 WHERE jobs.id = s.id AND c.id = jobs.check_id

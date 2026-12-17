@@ -1,0 +1,1 @@
+`VANTAGEPROBE_ENV=production` makes the server refuse to start with a non-local `http://` `PUBLIC_URL`, or with header sign-in that has no viewer group or team group prefix. Nothing changes without it.

@@ -198,6 +198,24 @@ describe('shareable snapshots and status page subscriptions', () => {
     );
   });
 
+  it('keeps unconfirmed addresses from filling the list: they have their own cap and do not count towards the real one', async () => {
+    _resetSubscribeLimits();
+    const page = (await ctx.db.query(`SELECT id FROM status_pages WHERE slug = 'acme'`)).rows[0].id;
+    await ctx.db.query(
+      `INSERT INTO status_subscribers (page_id, kind, target, confirm_token, unsub_token)
+       SELECT $1, 'email', 'p' || g || '@example.com', 'c' || g, 'u' || g FROM generate_series(1, 1000) g`,
+      [page],
+    );
+    await post('/status/acme/subscribe', { email: 'late@example.com' }, {});
+    assert.equal(
+      (await ctx.db.query(`SELECT 1 FROM status_subscribers WHERE target = 'late@example.com'`))
+        .rowCount,
+      0,
+      'a page full of unconfirmed addresses takes no more',
+    );
+    await ctx.db.query(`DELETE FROM status_subscribers WHERE target ~ '^p[0-9]+@example.com$'`);
+  });
+
   it('is rate limited, and unpublished pages do not exist', async () => {
     _resetSubscribeLimits();
     for (let i = 0; i < 5; i++)
@@ -301,6 +319,36 @@ describe('shareable snapshots and status page subscriptions', () => {
       (await get('/status-pages')).body,
       /last notification failed: connection refused/i,
     );
+  });
+
+  it('a webhook subscriber pointing at the metadata address is refused and never contacted', async () => {
+    await ctx.db.query(
+      `INSERT INTO status_subscribers (page_id, kind, target, confirmed, confirm_token, unsub_token) VALUES ($1,'webhook','http://169.254.169.254/latest/meta-data/',true,'-','u-meta')`,
+      [pageId],
+    );
+    const { notifySubscribers } = await import('../src/subscribe');
+    const contacted: string[] = [];
+    await notifySubscribers(
+      ctx.db,
+      {
+        cfg: ctx.cfg,
+        fetch: (async (url: string) => {
+          contacted.push(url);
+          return { ok: true, status: 200 };
+        }) as never,
+        mail: async () => undefined,
+      },
+      pageId,
+      { type: 'incident_updated', title: 'T', status: 'monitoring', impact: 'none', body: 'b' },
+    );
+    assert.ok(
+      !contacted.some((u) => u.includes('169.254')),
+      'the metadata address was not contacted',
+    );
+    const row = (
+      await ctx.db.query(`SELECT last_error FROM status_subscribers WHERE unsub_token = 'u-meta'`)
+    ).rows[0];
+    assert.match(row.last_error, /link-local/);
   });
 
   it('unsubscribing needs a click: a link opened by a mail scanner does nothing', async () => {

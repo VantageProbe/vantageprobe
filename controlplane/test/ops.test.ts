@@ -144,8 +144,9 @@ describe('readiness and self metrics', () => {
         ok.json().evidence.ok,
         typeof ok.json().version,
         ok.json().leader,
+        ok.json().listeners,
       ],
-      [true, true, true, 'string', false],
+      [true, true, true, 'string', false, { jobs: false, changes: false }],
     );
     // the evidence folder becomes unusable: a file where the folder should be
     const dir = ctx.cfg.artifactDir;
@@ -222,6 +223,9 @@ describe('readiness and self metrics', () => {
     for (const re of [
       /^vantageprobe_build_info\{version="[^"]+"\} 1$/m,
       /^vantageprobe_leader [01]$/m,
+      /^vantageprobe_notify_listener_up\{channel="jobs"\} [01]$/m,
+      /^vantageprobe_notify_listener_up\{channel="changes"\} [01]$/m,
+      /^vantageprobe_partition_drops_skipped_total \d+$/m,
       /^vantageprobe_jobs_oldest_pending_seconds \d+$/m,
       /^vantageprobe_http_requests_total\{code="2xx"\} \d+$/m,
       /^vantageprobe_evidence_store_up 1$/m,

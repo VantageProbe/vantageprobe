@@ -77,4 +77,27 @@ describe('replicas and the leader lock', () => {
       await db.end();
     }
   });
+  it('stops leading when the leader’s connection goes silent instead of closing', async () => {
+    let silent = false;
+    const client = {
+      on() {},
+      release() {},
+      query: () => (silent ? new Promise(() => {}) : Promise.resolve({ rows: [{ ok: true }] })),
+    };
+    const l = startLeader({ connect: async () => client } as never, {
+      intervalMs: 30,
+      timeoutMs: 100,
+    });
+    try {
+      assert.ok(await until(() => l.isLeader()));
+      silent = true;
+      assert.ok(
+        await until(() => !l.isLeader(), 2000),
+        'a connection that never answers is a lost lock',
+      );
+    } finally {
+      silent = false;
+      await l.stop();
+    }
+  });
 });

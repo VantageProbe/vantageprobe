@@ -102,6 +102,12 @@ const OG_PRIORITY: Record<string, string> = {
   info: 'P5',
 };
 
+export const escapeSlack = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/** A Teams card reads Markdown and some HTML in its text: neutralise links, emphasis and tags from outside. */
+export const escapeTeams = (s: string): string =>
+  s.replace(/[\\`*_{}[\]()<>#+!|~]/g, (c) => `\\${c}`);
+
 /** The HTTP request for one channel kind. Keys for PagerDuty and Opsgenie live in the channel's url field (they may be {{secret.NAME}}). */
 export function requestFor(
   ch: Channel,
@@ -258,9 +264,16 @@ export async function deliver(
     } else {
       // Slack, Teams, PagerDuty and Opsgenie have fixed formats; the text they show can be written
       // by hand.
+      // Text from the monitored target can reach a message ({{error}}, {{what}}), so Slack gets
+      // & < > escaped (no <!channel> or disguised links) and Teams gets markup characters escaped.
+      const mode = ch.kind === 'slack' ? 'slack' : 'text';
       const shown = ch.settings?.text
-        ? { ...ev, message: render(ch.settings.text, f).slice(0, 2000) }
-        : ev;
+        ? { ...ev, message: render(ch.settings.text, f, { mode }).slice(0, 2000) }
+        : ch.kind === 'slack'
+          ? { ...ev, message: escapeSlack(ev.message) }
+          : ch.kind === 'teams'
+            ? { ...ev, message: escapeTeams(ev.message) }
+            : ev;
       const req = requestFor(ch, shown, target);
       requests = [{ method: 'POST', ...req }];
     }

@@ -620,3 +620,60 @@ func TestTestsSyncDefaultsToControlPlane(t *testing.T) {
 		}
 	}
 }
+
+func TestKeptEvidenceIsUploadedLater(t *testing.T) {
+	cp := newFakeCP(t)
+	a := newTestAgent(t, cp.srv.URL)
+	art := filepath.Join(t.TempDir(), "a.tar.gz")
+	os.WriteFile(art, []byte("late-evidence"), 0o644)
+	a.keepEvidence(77, art)
+	if _, err := os.Stat(art); err == nil {
+		t.Fatal("the archive should have moved into the spool")
+	}
+	if kept, _ := filepath.Glob(filepath.Join(a.spoolDir, "77-*.evidence")); len(kept) != 1 {
+		t.Fatalf("expected one kept archive, got %v", kept)
+	}
+	a.drainEvidence(context.Background())
+	cp.mu.Lock()
+	got := string(cp.artifacts[77])
+	cp.mu.Unlock()
+	if got != "late-evidence" {
+		t.Fatalf("evidence not uploaded: %q", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(a.spoolDir, "*")); len(left) != 0 {
+		t.Fatalf("spool not cleaned: %v", left)
+	}
+}
+
+func TestKeptEvidenceIsCappedOldestFirst(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(name string, size int, age time.Duration) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, make([]byte, size), 0o600)
+		old := time.Now().Add(-age)
+		os.Chtimes(p, old, old)
+		return p
+	}
+	oldest := mk("1-1.evidence", 400, 3*time.Hour)
+	newer := mk("2-2.evidence", 400, time.Hour)
+	incoming := mk("3.tar.gz", 400, 0)
+	if !makeRoomForEvidence(dir, incoming, 1000) {
+		t.Fatal("400 bytes should fit once the oldest is gone")
+	}
+	if _, err := os.Stat(oldest); err == nil {
+		t.Error("the oldest archive should have been evicted")
+	}
+	if _, err := os.Stat(newer); err != nil {
+		t.Error("the newer archive should stay")
+	}
+	huge := mk("4.tar.gz", 2000, 0)
+	if makeRoomForEvidence(dir, huge, 1000) {
+		t.Error("an archive over the cap can never be kept")
+	}
+	if _, err := os.Stat(huge); err == nil {
+		t.Error("and it should not be left behind")
+	}
+}
+
+// tarGzDir writes dir as a .tar.gz in a temp file (entries are relative paths).
+func tarGzDir(dir string) (string, error) { return tarGzFiltered(dir, nil) }

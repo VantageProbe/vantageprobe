@@ -81,3 +81,78 @@ func refuseLoopback(ctx context.Context, c Check, p netProbe) error {
 	}
 	return nil
 }
+
+// Destinations a check may never reach, whatever the agent's network. Link-local addresses (169.254.0.0/16, fe80::/10) are where
+// cloud instances keep their credentials: a check author who can aim an agent at the metadata service could read the node's identity,
+// so they are refused unless AGENT_ALLOW_LINK_LOCAL=true. AGENT_DENY_TARGETS adds more: a comma separated list of CIDR ranges and
+// addresses (10.0.0.0/8, 192.0.2.7). Like the loopback guard this looks at the address the target resolves to when the check starts;
+// a redirect, or a name that changes its answer afterwards, is not caught, so it complements an egress firewall and does not replace one.
+func deniedNets(p netProbe) []*net.IPNet {
+	var out []*net.IPNet
+	if !strings.EqualFold(strings.TrimSpace(p.getenv("AGENT_ALLOW_LINK_LOCAL")), "true") {
+		for _, c := range []string{"169.254.0.0/16", "fe80::/10"} {
+			_, n, _ := net.ParseCIDR(c)
+			out = append(out, n)
+		}
+	}
+	for _, f := range strings.Split(p.getenv("AGENT_DENY_TARGETS"), ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if !strings.Contains(f, "/") {
+			if ip := net.ParseIP(f); ip != nil {
+				if ip.To4() != nil {
+					f += "/32"
+				} else {
+					f += "/128"
+				}
+			}
+		}
+		if _, n, err := net.ParseCIDR(f); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// deniedTarget returns the address that puts the target in a denied range, and that range, or "".
+func deniedTarget(ctx context.Context, target string, nets []*net.IPNet) (string, string) {
+	h := targetHost(target)
+	if h == "" || len(nets) == 0 {
+		return "", ""
+	}
+	var ips []net.IP
+	if ip := net.ParseIP(h); ip != nil {
+		ips = []net.IP{ip}
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupIPAddr(lctx, h)
+		if err != nil {
+			return "", "" // not resolvable here: the check itself will say so
+		}
+		for _, a := range addrs {
+			ips = append(ips, a.IP)
+		}
+	}
+	for _, ip := range ips {
+		for _, n := range nets {
+			if n.Contains(ip) {
+				return ip.String(), n.String()
+			}
+		}
+	}
+	return "", ""
+}
+
+// refuseDenied is the error for a check aimed at a denied destination, or nil.
+func refuseDenied(ctx context.Context, c Check, p netProbe) error {
+	if typesWithoutHostTarget[c.Type] {
+		return nil
+	}
+	if a, n := deniedTarget(ctx, c.Target, deniedNets(p)); a != "" {
+		return fmt.Errorf("the target %q resolves to %s, which is in %s: this agent refuses checks to that range (AGENT_ALLOW_LINK_LOCAL, AGENT_DENY_TARGETS)", c.Target, a, n)
+	}
+	return nil
+}

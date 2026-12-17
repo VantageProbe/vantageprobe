@@ -1,0 +1,1 @@
+Evidence: with an object store, text files are now stored in parallel, and `S3_DIRECT_UPLOAD=1` lets agents send evidence straight to the bucket using one-time upload links from the control plane (`S3_PUBLIC_ENDPOINT` if agents reach the bucket by another address). Agents fall back to the upload through the control plane on any problem.

@@ -62,7 +62,7 @@ export interface SloStatus {
   state: 'no data' | 'healthy' | 'at risk' | 'breached';
 }
 
-const SCOPE = `r.org_id = $1 AND NOT r.maintenance AND NOT r.manual AND ($2::uuid IS NULL OR r.check_id = $2) AND ($3::text IS NULL OR c.group_name = $3) AND ($4::text IS NULL OR $4 = ANY(c.tags))`;
+const SCOPE = `r.org_id = $1 AND NOT r.maintenance AND NOT r.manual AND r.suite IS DISTINCT FROM 'agent-silent' AND ($2::uuid IS NULL OR r.check_id = $2) AND ($3::text IS NULL OR c.group_name = $3) AND ($4::text IS NULL OR $4 = ANY(c.tags))`;
 
 async function counts(db: Db, s: Slo, minutes: number): Promise<{ total: number; bad: number }> {
   const r = (

@@ -37,6 +37,6 @@ Set these on the agent (container environment, systemd unit, Helm values). `…_
 ## Limits
 
 - Only agents can read these secrets. Alert channels, workflows and the model connection use values stored in VantageProbe and say so when one of them names a secret kept elsewhere.
-- Fetched values are removed from the result's text and data. Browser traces, screenshots and videos of a failed run can still show what a test typed into a page, as for any secret.
+- Fetched values are removed from the result's text and data, including their Base64 forms. A run that was given secrets keeps its Playwright trace archives, rewritten on the agent: every secret value is replaced with `***` in the trace's text (actions, network log, console, page snapshots, test source), and the parts that are not text (the screenshots in the filmstrip and any binary response bodies) are left out, so they show blank in the trace viewer. An archive that cannot be rewritten is deleted. Screenshots and videos of a failed run can still show what a test typed into a page, as for any secret.
 - A value is fetched on every attempt and not cached, apart from the Vault login.
 - Fetching adds the store's response time to the run, and the store must be reachable from the agent.

@@ -18,7 +18,7 @@
 
 export class TemplateError extends Error {}
 
-export type Mode = 'text' | 'json' | 'form' | 'url' | 'html' | 'regex';
+export type Mode = 'text' | 'json' | 'form' | 'url' | 'html' | 'regex' | 'slack';
 export type Fields = Record<string, string>;
 
 export interface FieldDef {
@@ -347,6 +347,8 @@ const esc: Record<Mode, (s: string) => string> = {
   url: (s) => encodeURIComponent(s),
   html: (s) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  // Slack reads & < > as markup (<!channel>, <https://x|label>); these three are all it asks to be escaped
+  slack: (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
   // inside a pattern a value is matched as it is written: it cannot add a quantifier or a group
   regex: (s) => s.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&'),
 };

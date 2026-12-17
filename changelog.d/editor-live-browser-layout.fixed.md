@@ -1,0 +1,1 @@
+The editor's live browser uses the full width, shows the steps it records beside the page on wide screens, and says what to check when its frame stays blank (a proxy blocking framing) instead of showing nothing.

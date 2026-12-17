@@ -1,0 +1,1 @@
+An agent whose other slots are all busy no longer leases a job it cannot start (it waits with its lease running, and stops asking for browser tests meanwhile). It asks for browser tests only, or waits until a slot is free.

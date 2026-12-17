@@ -20,12 +20,13 @@ export interface Leader {
 
 export function startLeader(
   db: Db,
-  opts: { intervalMs?: number; onChange?: (leader: boolean) => void } = {},
+  opts: { intervalMs?: number; timeoutMs?: number; onChange?: (leader: boolean) => void } = {},
 ): Leader {
   let leader = false,
     client: PoolClient | null = null,
     stopped = false,
     busy = false;
+  const timeoutMs = opts.timeoutMs ?? 10_000;
   const set = (v: boolean) => {
     if (v !== leader) {
       leader = v;
@@ -59,11 +60,30 @@ export function startLeader(
         }
         client = c;
       } // a killed connection must not crash the process
+      // A connection that stops answering without closing (a network partition) would otherwise leave this replica leading, and this
+      // check waiting, for as long as TCP takes to give up, while the database has already released the lock to someone else. So a check
+      // that takes too long counts as a lost connection.
+      const c = client;
+      const within = <T>(p: Promise<T>) =>
+        new Promise<T>((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error('leader check timed out')), timeoutMs);
+          p.then(
+            (v) => {
+              clearTimeout(t);
+              resolve(v);
+            },
+            (e) => {
+              clearTimeout(t);
+              reject(e);
+            },
+          );
+        });
       if (leader)
-        await client.query('SELECT 1'); // detects a dead connection; the lock goes with it
+        await within(c.query('SELECT 1')); // detects a dead connection; the lock goes with it
       else
         set(
-          (await client.query('SELECT pg_try_advisory_lock($1) AS ok', [LOCK])).rows[0].ok === true,
+          (await within(c.query('SELECT pg_try_advisory_lock($1) AS ok', [LOCK]))).rows[0].ok ===
+            true,
         );
     } catch {
       await drop();

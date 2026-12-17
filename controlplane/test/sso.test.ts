@@ -1,5 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { auditSettled } from '../src/audit/chain';
 import { createHash, createSign, generateKeyPairSync } from 'node:crypto';
 import { ADMIN, enc, form, makeApp, type TestCtx } from './helpers';
 import { verifyJwt } from '../src/jwt';
@@ -108,8 +109,13 @@ describe('OpenID Connect sign-in', () => {
       challenge: u.searchParams.get('code_challenge')!,
     };
   };
-  const callback = (state: string, code = 'good-code') =>
-    ctx.app.inject({ method: 'GET', url: `/login/oidc/callback?code=${code}&state=${state}` });
+  /** The browser that started the sign-in carries the cookie the app set; cookie: false is someone else's browser. */
+  const callback = (state: string, code = 'good-code', cookie = true) =>
+    ctx.app.inject({
+      method: 'GET',
+      url: `/login/oidc/callback?code=${code}&state=${state}`,
+      headers: cookie ? { cookie: `cs_oidc_state=${state}` } : {},
+    });
 
   before(async () => {
     ctx = await makeApp(
@@ -176,7 +182,10 @@ describe('OpenID Connect sign-in', () => {
       'PKCE verifier matches the challenge',
     );
     assert.match(idp.state.auth, /^Basic /);
-    const cookie = String(r.headers['set-cookie']).split(';')[0];
+    const cookie = [r.headers['set-cookie']]
+      .flat()
+      .map((c) => String(c).split(';')[0])
+      .find((c) => c.startsWith('cs_session='))!;
     const me = await ctx.app.inject({ method: 'GET', url: '/settings', headers: { cookie } });
     assert.equal(me.statusCode, 200);
     const u = (
@@ -281,7 +290,7 @@ describe('OpenID Connect sign-in', () => {
       const r = await callback(s.state);
       assert.equal(r.statusCode, 401, re.source);
       assert.match(r.body, re);
-      assert.ok(!r.headers['set-cookie']);
+      assert.ok(![r.headers['set-cookie']].flat().some((c) => String(c).startsWith('cs_session=')));
       idp.state.sign = undefined;
     };
     await fail({ nonce: 'someone-elses' }, /does not match this sign-in/);
@@ -315,6 +324,16 @@ describe('OpenID Connect sign-in', () => {
       ).statusCode,
       401,
     );
+  });
+
+  it('refuses a sign-in finished in a browser that did not start it, and keeps it usable for the one that did', async () => {
+    const { state } = await begin();
+    idp.state.claims = claims();
+    const other = await callback(state, 'good-code', false);
+    assert.equal(other.statusCode, 400);
+    assert.ok(!String(other.headers['set-cookie'] ?? '').includes('cs_session'));
+    const own = await callback(state);
+    assert.equal(own.statusCode, 302);
   });
 
   it('keeps working after the provider rotates its signing keys, and blocks disabled accounts', async () => {
@@ -520,6 +539,27 @@ describe('SCIM 2.0 provisioning', () => {
       Operations: [{ op: 'remove', path: `members[value eq "${id}"]` }],
     });
     assert.equal(await row(), undefined);
+    await auditSettled();
+    const logged = (
+      await ctx.db.query(
+        `SELECT target, detail FROM audit_log WHERE action = 'scim.group_members' ORDER BY id`,
+      )
+    ).rows;
+    assert.ok(
+      logged.some((r: any) => r.target === 'payments:viewer' && /add 1 member/.test(r.detail)),
+      'group changes are in the audit log',
+    );
+    // a remove path we cannot read is refused, not treated as "everyone"
+    await call('PUT', '/Groups/payments:admin', { members: [{ value: id }] });
+    const odd = await call('PATCH', '/Groups/payments:admin', {
+      Operations: [{ op: 'remove', path: `members[value co "${id}"]` }],
+    });
+    assert.equal(odd.statusCode, 400);
+    assert.equal((await row())?.role, 'admin', 'the member is still there');
+    await call('PATCH', '/Groups/payments:admin', {
+      Operations: [{ op: 'remove', path: `members[value eq '${id}']` }],
+    });
+    assert.equal(await row(), undefined, 'single quotes are fine');
     // a role set by hand is not overridden or removed by the provider
     await ctx.db.query(
       `INSERT INTO org_members (org_id, user_id, role, source) SELECT id, $1, 'admin', 'local' FROM orgs WHERE slug='payments'`,

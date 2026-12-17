@@ -1,5 +1,5 @@
 # Build context is the repository root (this image bundles tests/ as the starting set of Playwright tests).
-FROM node:22-slim AS build
+FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 WORKDIR /app
 COPY controlplane/package.json controlplane/package-lock.json ./
 RUN npm ci
@@ -8,7 +8,15 @@ COPY controlplane/src ./src
 COPY controlplane/test ./test
 RUN npx tsc -p . && npm prune --omit=dev
 
-FROM node:22-slim
+# The Playwright report and trace viewer that serve a run's report (src/reportviewer.ts): the version tests/package-lock.json pins, so a run's
+# report is shown by code this image ships and not by the file an agent uploaded. No browsers are downloaded.
+FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS viewer
+WORKDIR /v
+COPY tests/package.json tests/package-lock.json ./
+RUN npm ci --ignore-scripts && mkdir /out \
+ && cp -r node_modules/playwright-core/lib/vite/htmlReport node_modules/playwright-core/lib/vite/traceViewer /out/
+
+FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 ARG VERSION=dev
 ENV VANTAGEPROBE_VERSION=${VERSION}
 LABEL org.opencontainers.image.source="https://github.com/VantageProbe/vantageprobe" org.opencontainers.image.licenses="Apache-2.0" org.opencontainers.image.version="${VERSION}"
@@ -23,6 +31,7 @@ COPY --chmod=0755 controlplane/docker-entrypoint.sh ./
 COPY controlplane/migrations ./migrations
 COPY controlplane/demo-assets ./demo-assets
 COPY controlplane/public ./public
+COPY --from=viewer /out ./viewer
 # The endpoint installers are served at /install/endpoint.ps1 and /install/endpoint.sh, and the
 # agent container's seccomp profile at /install/agent-seccomp.json
 COPY deploy/endpoint/install.sh deploy/endpoint/install-windows.ps1 deploy/agent-seccomp.json ./installers/

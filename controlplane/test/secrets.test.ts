@@ -1,6 +1,15 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, VIEWER, enc, form, makeApp, AGENT_AUTH, type TestCtx } from './helpers';
+import {
+  ADMIN,
+  VIEWER,
+  enc,
+  form,
+  makeApp,
+  addCheckVia,
+  AGENT_AUTH,
+  type TestCtx,
+} from './helpers';
 import { scheduleTick } from '../src/scheduler';
 import { sha256 } from '../src/auth';
 import { decryptSecret, encryptSecret, scrubValues, secretRefs } from '../src/secrets';
@@ -378,7 +387,11 @@ describe('secret key rotation', () => {
       assert.deepEqual(await rotateSecrets(ctx.db, cfg), { rotated: 1, unreadable: 1 });
       const ct = (await ctx.db.query(`SELECT ciphertext FROM secrets WHERE name = 'OLD_ONE'`))
         .rows[0].ciphertext;
-      assert.equal(dec2(Buffer.from(ctx.cfg.secretsKey, 'hex'), 'OLD_ONE', ct), 'old-value');
+      assert.equal(
+        dec2(Buffer.from(ctx.cfg.secretsKey, 'hex'), `${org}:OLD_ONE`, ct),
+        'old-value',
+        'bound to the team and the name',
+      );
       assert.deepEqual(
         await rotateSecrets(ctx.db, cfg),
         { rotated: 0, unreadable: 1 },
@@ -389,6 +402,100 @@ describe('secret key rotation', () => {
         'old-value',
         'the old key is no longer needed',
       );
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
+describe('what a secret is bound to', () => {
+  it('does not read a ciphertext copied from another team, and re-binds old ones at start-up', async () => {
+    const { rotateSecrets, loadSecretValues, putSecret, secretAad } = await import(
+      '../src/secrets'
+    );
+    const ctx = await makeApp();
+    try {
+      const key = Buffer.from(ctx.cfg.secretsKey, 'hex');
+      const main = (await ctx.db.query(`SELECT id FROM orgs WHERE slug = 'main'`)).rows[0].id;
+      const other = (
+        await ctx.db.query(`INSERT INTO orgs (slug, name) VALUES ('other','Other') RETURNING id`)
+      ).rows[0].id;
+      await putSecret(ctx.db, ctx.cfg, main, 'SHARED_NAME', 'main-value', 't');
+      const ct = (await ctx.db.query(`SELECT ciphertext FROM secrets WHERE org_id = $1`, [main]))
+        .rows[0].ciphertext;
+      // someone with write access to the database copies it under the other team
+      await ctx.db.query(
+        `INSERT INTO secrets (org_id, name, ciphertext, created_by, updated_by) VALUES ($1,'SHARED_NAME',$2,'t','t')`,
+        [other, ct],
+      );
+      const got = await loadSecretValues(ctx.db, ctx.cfg, other, ['SHARED_NAME']);
+      assert.deepEqual(got.missing, ['SHARED_NAME'], "the copy does not read as the other team's");
+      assert.equal(
+        (await loadSecretValues(ctx.db, ctx.cfg, main, ['SHARED_NAME'])).values.get('SHARED_NAME'),
+        'main-value',
+      );
+      // a secret saved before the team was part of the binding is read, then re-bound
+      await ctx.db.query(`UPDATE secrets SET ciphertext = $2 WHERE org_id = $1`, [
+        main,
+        encryptSecret(key, 'SHARED_NAME', 'legacy-value'),
+      ]);
+      assert.equal(
+        (await loadSecretValues(ctx.db, ctx.cfg, main, ['SHARED_NAME'])).values.get('SHARED_NAME'),
+        'legacy-value',
+      );
+      assert.equal((await rotateSecrets(ctx.db, ctx.cfg)).rotated, 1);
+      const after = (await ctx.db.query(`SELECT ciphertext FROM secrets WHERE org_id = $1`, [main]))
+        .rows[0].ciphertext;
+      assert.equal(decryptSecret(key, secretAad(main, 'SHARED_NAME'), after), 'legacy-value');
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
+describe('refusing the old binding', () => {
+  it('reads nothing saved before the team was part of the binding once SECRETS_LEGACY_READ is off, and start-up re-binds it', async () => {
+    const { rotateSecrets, loadSecretValues, putSecret } = await import('../src/secrets');
+    const ctx = await makeApp();
+    try {
+      const key = Buffer.from(ctx.cfg.secretsKey, 'hex');
+      const main = (await ctx.db.query(`SELECT id FROM orgs WHERE slug = 'main'`)).rows[0].id;
+      await putSecret(ctx.db, ctx.cfg, main, 'OLD_ONE', 'x', 't');
+      await ctx.db.query(
+        `UPDATE secrets SET ciphertext = $2 WHERE org_id = $1 AND name = 'OLD_ONE'`,
+        [main, encryptSecret(key, 'OLD_ONE', 'legacy-value')],
+      );
+      const strict = { ...ctx.cfg, secretsLegacyRead: false };
+      assert.deepEqual((await loadSecretValues(ctx.db, strict, main, ['OLD_ONE'])).missing, [
+        'OLD_ONE',
+      ]);
+      // the start-up pass is what moves it to the new form, whether or not SECRETS_KEY_PREVIOUS is set
+      assert.equal(ctx.cfg.secretsKeyPrevious, '');
+      assert.equal((await rotateSecrets(ctx.db, strict)).rotated, 1);
+      assert.equal(
+        (await loadSecretValues(ctx.db, strict, main, ['OLD_ONE'])).values.get('OLD_ONE'),
+        'legacy-value',
+      );
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
+describe('how many checks use a secret', () => {
+  it('counts exact names: not a longer name that starts the same, and _ is not a wildcard', async () => {
+    const { putSecret, listSecrets } = await import('../src/secrets');
+    const ctx = await makeApp();
+    try {
+      const org = (await ctx.db.query(`SELECT id FROM orgs WHERE slug = 'main'`)).rows[0].id;
+      for (const n of ['API', 'API_KEY', 'A_I', 'ABI'])
+        await putSecret(ctx.db, ctx.cfg, org, n, 'v', 't');
+      await addCheckVia(ctx, { name: 'one', target: 'https://x.test/{{secret.API_KEY}}' });
+      await addCheckVia(ctx, { name: 'two', target: 'https://x.test/{{secret.API}}/y' });
+      const used = Object.fromEntries(
+        (await listSecrets(ctx.db, org)).map((r) => [r.name, r.used_by]),
+      );
+      assert.deepEqual(used, { A_I: 0, ABI: 0, API: 1, API_KEY: 1 });
     } finally {
       await ctx.close();
     }

@@ -58,7 +58,7 @@ describe('the first start', () => {
     assert.equal(u[0].superadmin, true);
     assert.equal(u[0].initial_password, true);
     assert.ok(
-      verifyPassword(f.password, u[0].password_hash),
+      await verifyPassword(f.password, u[0].password_hash),
       'the printed password is the one stored',
     );
     assert.notEqual(u[0].password_hash, f.password, 'and only its hash is stored');

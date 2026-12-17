@@ -1,0 +1,1 @@
+The overview strip under the chart is cleaner: failures are short red ticks on the baseline, the chosen window is a soft accent outline with slim grips that stay whole at the ends of the history, and the rest of the strip recedes.

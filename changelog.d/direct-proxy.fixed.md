@@ -1,0 +1,1 @@
+A browser test set to `direct` no longer shows "Path to the proxy" or uses the agent's own proxy. A browser test's proxy now lives in one place, Browser settings, and an older Connection proxy value is shown there.

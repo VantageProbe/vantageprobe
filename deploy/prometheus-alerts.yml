@@ -54,6 +54,30 @@ groups:
           summary: "The evidence store failed its write, read and delete check"
           description: "Videos, traces and screenshots of failed runs cannot be saved. The control plane reports not ready (/readyz) while this lasts. Check the disk or the S3 endpoint and keys."
 
+      - alert: VantageProbeAlertNoticesGivenUp
+        expr: sum(vantageprobe_alert_outbox{status="dead"}) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "An alert notice could not be delivered and was given up on"
+          description: "A channel (webhook, email, PagerDuty) refused a firing or resolved notice 7 times, or answered with an error that will not change (a wrong URL, a revoked token). Open Alerts, look at the events marked as not delivered, and fix the channel. Settled notices are kept 14 days."
+
+      - alert: VantageProbeAlertNoticesBacklog
+        expr: sum(vantageprobe_alert_outbox{status="pending"}) > 20
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Alert notices are piling up waiting to be delivered"
+          description: "More than 20 notices have been waiting for a quarter of an hour: a channel is down or slow, or no replica is leading (see VantageProbeNoLeader), since the retry worker runs on the leader."
+
+      - alert: VantageProbePartitionDropsStuck
+        expr: increase(vantageprobe_partition_drops_skipped_total[6h]) >= 6
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Old data partitions cannot be dropped"
+          description: "Dropping expired partitions has been skipped at least 6 times in 6 hours because something holds a lock on them (a long report or an idle transaction). Expired data stays on disk until it clears. Look for long-running queries on runs and its detail tables."
+
       - alert: VantageProbeServerErrors
         expr: sum(rate(vantageprobe_http_requests_total{code="5xx"}[5m])) / clamp_min(sum(rate(vantageprobe_http_requests_total[5m])), 1) > 0.05
         for: 10m

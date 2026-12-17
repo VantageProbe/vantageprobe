@@ -1,7 +1,7 @@
+import { checkDestination, outboundFetch } from './destinations';
 import { createHash, randomBytes } from 'node:crypto';
-import { baseUrlFor } from './config';
 import formbody from '@fastify/formbody';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Db } from './db';
 import type { Deps } from './ingest';
 import type { FetchLike } from './alerts';
@@ -18,6 +18,7 @@ import { param } from './input';
  * arbitrary addresses.
  */
 const MAX_SUBSCRIBERS = 5000;
+const MAX_PENDING = 1000;
 const hits = new Map<string, number[]>();
 const limited = (ip: string): boolean => {
   const now = Date.now(),
@@ -95,10 +96,13 @@ export async function notifySubscribers(
           text: `${ev.title}\nStatus: ${ev.status}${ev.impact && ev.impact !== 'none' ? ` · impact: ${ev.impact}` : ''}\n\n${ev.body}\n\nLatest: ${base}\n\nYou get this because you subscribed to ${page.title}. Unsubscribe: ${base}/unsubscribe/${s.unsub_token}\n`,
         });
       } else {
+        // The address was typed by whoever edits the status page, so it gets the same check as an alert channel's.
+        const dest = await checkDestination(s.target, deps.cfg.webhookBlockPrivate);
+        if (!dest.ok) throw new Error(dest.reason ?? 'that destination is not allowed');
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), 5000);
         try {
-          const res = await ((deps.fetch ?? fetch) as FetchLike)(s.target, {
+          const res = await ((deps.fetch ?? outboundFetch) as FetchLike)(s.target, {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-vantageprobe-event': ev.type },
             body: JSON.stringify({
@@ -137,16 +141,23 @@ export async function notifySubscribers(
   const text =
     `[${page.title}] ${resolved ? 'Resolved: ' : ev.type === 'incident_created' ? 'Incident: ' : 'Update: '}${ev.title}${ev.status ? ` (${ev.status}${ev.impact && ev.impact !== 'none' ? `, impact: ${ev.impact}` : ''})` : ''}${ev.body ? `: ${ev.body.slice(0, 300)}` : ''} ${base}`.trim();
   for (const ch of chans) {
-    const r = await deliver(db, deps.cfg, (deps.fetch ?? fetch) as FetchLike, deps.mail, ch, {
-      state: resolved ? 'ok' : 'firing',
-      rule: page.title,
-      check: '',
-      agent: '',
-      message: text,
-      run: base,
-      severity: ev.impact === 'major' ? 'critical' : ev.impact === 'minor' ? 'warning' : 'info',
-      dedup: `status:${pageId}:${ev.title}`,
-    });
+    const r = await deliver(
+      db,
+      deps.cfg,
+      (deps.fetch ?? outboundFetch) as FetchLike,
+      deps.mail,
+      ch,
+      {
+        state: resolved ? 'ok' : 'firing',
+        rule: page.title,
+        check: '',
+        agent: '',
+        message: text,
+        run: base,
+        severity: ev.impact === 'major' ? 'critical' : ev.impact === 'minor' ? 'warning' : 'info',
+        dedup: `status:${pageId}:${ev.title}`,
+      },
+    );
     if (r.delivered) sent++;
     else failed++;
   }
@@ -171,14 +182,17 @@ function routes(app: FastifyInstance, deps: Deps): void {
       .header('x-content-type-options', 'nosniff')
       .header('content-security-policy', csp)
       .send(html);
-  const base = (req: FastifyRequest, slug: string) => `${baseUrlFor(cfg, req)}/status/${slug}`;
+  // The link in a confirmation email is built from PUBLIC_URL and nothing else. The Host header is typed by whoever makes the request, so a
+  // link made from it would let anyone have this server send an email, in its name, that points at a site of their choosing.
+  const mailBase = (slug: string) => `${cfg.publicUrl}/status/${slug}`;
+  const canMail = !!deps.mail && !!cfg.publicUrl;
   const form = (p: PageRow, note = '', ok = false) =>
     shell(
       `Subscribe to ${p.title}`,
       `<h1>Subscribe to ${esc(p.title)}</h1><p>Get an email when an incident is posted, updated or resolved. No other mail.</p>
     <div class="card">${note ? `<div class="${ok ? 'note' : 'err'}" role="${ok ? 'status' : 'alert'}" style="margin-bottom:12px">${esc(note)}</div>` : ''}
     ${
-      deps.mail
+      canMail
         ? `<form method="post" action="/status/${esc(p.slug)}/subscribe"><label for="e">Email address</label><input id="e" type="email" name="email" required autocomplete="email" maxlength="200" placeholder="you@example.com"><p><button class="pri">Subscribe</button></p></form>`
         : `<p>Email notifications are not set up on this server.</p>`
     }<p><a href="/status/${esc(p.slug)}">Back to the status page</a></p></div>`,
@@ -191,22 +205,28 @@ function routes(app: FastifyInstance, deps: Deps): void {
   app.post('/status/:slug/subscribe', async (req, reply) => {
     const p = await pageOf(db, param(req, 'slug'));
     if (!p) return reply.code(404).type('text/plain').send('Not found');
-    if (!deps.mail) return send(reply, 200, form(p));
+    if (!canMail) return send(reply, 200, form(p));
     const email = String(((req.body ?? {}) as Input).email ?? '')
       .trim()
       .slice(0, 200);
     if (!EMAIL_RE.test(email)) return send(reply, 400, form(p, 'Enter a valid email address.'));
     if (limited(req.ip))
       return send(reply, 429, form(p, 'Too many requests from your address. Try again later.'));
-    const total = (
-      await db.query('SELECT count(*)::int AS n FROM status_subscribers WHERE page_id = $1', [p.id])
-    ).rows[0].n;
+    // Only people who confirmed count towards the cap, so a flood of unconfirmed addresses cannot lock real ones out; the unconfirmed
+    // rows have a cap of their own (and are deleted after a week), which also bounds how many confirmation emails a page can be made to send.
+    const counts = (
+      await db.query(
+        `SELECT count(*) FILTER (WHERE confirmed)::int AS total, count(*) FILTER (WHERE NOT confirmed)::int AS pending FROM status_subscribers WHERE page_id = $1`,
+        [p.id],
+      )
+    ).rows[0];
+    const total = counts.total;
     const generic = form(
       p,
       'If that address can subscribe, a confirmation link is on its way. Open it to start getting updates.',
       true,
     );
-    if (total >= MAX_SUBSCRIBERS) return send(reply, 200, generic);
+    if (total >= MAX_SUBSCRIBERS || counts.pending >= MAX_PENDING) return send(reply, 200, generic);
     const confirm = tok(),
       unsub = tok();
     const ins = await db.query(
@@ -214,9 +234,9 @@ function routes(app: FastifyInstance, deps: Deps): void {
       [p.id, email, confirm, unsub],
     );
     if (ins.rowCount) {
-      const b = base(req, p.slug);
+      const b = mailBase(p.slug);
       try {
-        await deps.mail({
+        await deps.mail!({
           to: email,
           subject: `Confirm your subscription to ${p.title}`,
           text: `Someone (hopefully you) asked for email updates about ${p.title}.\n\nConfirm: ${b}/confirm/${confirm}\n\nIf it was not you, ignore this message and nothing will be sent.\n`,

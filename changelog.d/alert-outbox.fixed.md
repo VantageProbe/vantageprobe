@@ -1,0 +1,1 @@
+Alert notices are saved in the same transaction as the change of state and retried when delivery fails, so a restart or a receiver that is down no longer means nobody is told. Stale "firing" retries are dropped, and the `vantageprobe_alert_outbox` metric shows pending and given-up notices.

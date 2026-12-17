@@ -253,8 +253,10 @@ export async function evidenceTick(
     /* the folder may not exist yet */
   }
   const all = (await store.usage()).filter((e) => !e.uid.startsWith('.'));
+  const cleared: string[] = [];
   const drop = async (e: EvidenceRun) => {
     await store.remove(e.uid);
+    cleared.push(e.uid);
     removed++;
     bytes += e.bytes;
   };
@@ -302,6 +304,13 @@ export async function evidenceTick(
     owner,
     dropLive,
   );
+  // Paths live in Postgres; the bytes live in the store. Clear both so "Open report" never links to a gone folder.
+  // No ts bound: uid alone does not prune runs partitions (same pattern as other uid-only updates). Cleared lists stay small.
+  if (cleared.length)
+    await db.query(
+      `UPDATE runs SET report_path = NULL, results_path = NULL WHERE uid = ANY($1::text[])`,
+      [cleared],
+    );
   await takeSnapshot(
     db,
     cfg,

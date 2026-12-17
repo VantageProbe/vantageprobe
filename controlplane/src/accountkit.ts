@@ -58,7 +58,7 @@ export async function envLogin(
   const { rows } = await db.query(
     `INSERT INTO users (username, password_hash, superadmin) VALUES ($1,$2,$3)
      ON CONFLICT (username) DO UPDATE SET password_hash = $2, superadmin = $3, disabled = false RETURNING id`,
-    [username, hashPassword(password), isAdmin],
+    [username, await hashPassword(password), isAdmin],
   );
   if (isViewer)
     await db.query(

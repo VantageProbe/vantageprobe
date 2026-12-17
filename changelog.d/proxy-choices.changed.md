@@ -1,0 +1,1 @@
+Every proxy field (an HTTP or API check, a browser check, the team's browser defaults, the recorder) offers the same choices as you type: no proxy, or any proxy saved in Library › Connections by name; a URL can still be typed.

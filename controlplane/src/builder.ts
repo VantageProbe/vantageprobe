@@ -594,7 +594,8 @@ const SCRIPT = `
       body:'url='+encodeURIComponent(u)+'&agent='+encodeURIComponent(document.getElementById('lagent').value)})
     .then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j}})}).then(function(x){lgo.disabled=false;
       if(!x.ok){say(x.j.error||'The browser could not be started.',1);return}
-      live.id=x.j.id;live.ready=false;live.taken=0;live.recorded=[];resetPending();drawPending();frame.hidden=false;lfoot.hidden=false;frame.src='/tests/record/'+x.j.id+'?embed=1';say('Opening the page…')})
+      live.id=x.j.id;live.heard=false;live.ready=false;live.taken=0;live.recorded=[];resetPending();drawPending();frame.hidden=false;lfoot.hidden=false;frame.src='/tests/record/'+x.j.id+'?embed=1';say('Opening the page…');var rid=x.j.id;
+      setTimeout(function(){if(live.id===rid&&!live.heard)say('The browser started but nothing has shown up here. If the frame stays blank, something in front of this server may be stopping its pages from being shown inside another page (an X-Frame-Options or frame-ancestors header). Record from the full page instead: /tests/record',1)},12000)})
     .catch(function(){lgo.disabled=false;say('Could not reach the control plane.',1)})});
   if(lclose)lclose.addEventListener('click',function(){sendLive({type:'vantageprobe-stop'});frame.hidden=true;lfoot.hidden=true;resetPending();live.recorded=[];drawPending();setLive(false);say('The browser was closed.')});
   /* what the browser recorded and has not been added yet: shown as a list the person can correct first */
@@ -629,7 +630,7 @@ const SCRIPT = `
   window.addEventListener('message',function(e){if(e.origin!==location.origin||!e.data)return;var m=e.data;
     if(m.type==='vantageprobe-error'){say(m.message,1);return}
     if(m.type==='vantageprobe-flushed'){if(live.flushing)live.flushing(m.steps);return}
-    if(m.type!=='vantageprobe-live')return;
+    if(m.type!=='vantageprobe-live')return;live.heard=true;
     if(m.status==='failed'||m.status==='ended'){setLive(false);say(m.status==='failed'?(m.error||'The browser could not be started.'):'The browser session ended. Open a new one to keep trying steps.',m.status==='failed');return}
     setLive(!!m.drawn);
     if(m.drawn&&!live.ready){live.ready=true;say('Ready. ▶ runs a step here, ▶▶ runs from it, ◎ outlines its target and counts what it finds.')}
@@ -699,8 +700,8 @@ function livePanel(agents: { id: string; name: string; site: string; note?: stri
         : html`<p class="mut" style="margin:6px 0 0">No agent with a browser is online, so there is nothing to try steps on. <a href="/agents">Agents</a></p>`
     }
     <p class="mut" id="lstate" role="status"></p>
-    <iframe id="lframe" title="Live browser" hidden></iframe>
-    <div id="lpend" hidden><div class="lphead"><b>Recorded in the browser</b> <span class="mut" id="lpcount"></span> <button type="button" class="sm" id="lpundo" hidden>Undo remove</button></div><ol id="lplist" class="lplist"></ol><p class="mut lphint">Nothing is added to the test until you press the button below. Remove a click you made by mistake, or open a step to change its name or text.</p></div>
+    <div class="lwork"><iframe id="lframe" title="Live browser" hidden></iframe>
+    <div id="lpend" hidden><div class="lphead"><b>Recorded in the browser</b> <span class="mut" id="lpcount"></span> <button type="button" class="sm" id="lpundo" hidden>Undo remove</button></div><ol id="lplist" class="lplist"></ol><p class="mut lphint">Nothing is added to the test until you press the button below. Remove a click you made by mistake, or open a step to change its name or text.</p></div></div>
     <div id="lfoot" hidden><label class="lfresh" title="Cookies, storage and the basket start empty each time, so a pop-up shows again. The steps before this one run first to get back to it."><input type="checkbox" id="lfresh" checked> Start each run in a clean browser</label> <button type="button" class="sm" id="lreset">Start over</button> <button type="button" class="sm" id="ladd" hidden>Add the steps recorded in the browser</button> <button type="button" class="sm" id="lclose">Close the browser</button></div>
   </div>`;
 }
@@ -792,11 +793,11 @@ export function builderPage(
     <script>${raw(SCRIPT)}</script>
     <style>.bsteps{display:grid;gap:10px;margin:12px 0}.brow{display:flex;gap:12px;align-items:flex-start;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
       .brow .n{width:24px;color:var(--mut);padding-top:8px}.bf{flex:1;display:grid;gap:8px;min-width:0}.bline{display:flex;gap:8px}.bline select{width:190px;flex:none}.bline input{flex:1}
-      .bf textarea{font-family:var(--mono,monospace);font-size:12.5px}.bval{width:100%;box-sizing:border-box;resize:vertical;min-height:34px}.lplist{list-style:none;margin:6px 0;padding:0;display:grid;gap:6px;max-height:40vh;overflow:auto}.lplist li{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:6px 8px;font-size:13.5px}
+      .bf textarea{font-family:var(--mono,monospace);font-size:12.5px}.bval{width:100%;box-sizing:border-box;resize:vertical;min-height:34px}.lwork{display:grid;gap:12px;align-items:start;grid-template-columns:minmax(0,1fr)}@media (min-width:1100px){.lwork:has(#lpend:not([hidden])){grid-template-columns:minmax(0,1fr) 300px}.lwork #lpend{position:sticky;top:12px}.lwork .lplist{max-height:60vh}}.lplist{list-style:none;margin:6px 0;padding:0;display:grid;gap:6px;max-height:40vh;overflow:auto}.lplist li{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:6px 8px;font-size:13.5px}
       .lprow{display:grid;grid-template-columns:22px 1fr auto auto;gap:8px;align-items:start}.lprow .n{color:var(--mut);font-variant-numeric:tabular-nums}.lprow .t{min-width:0;overflow-wrap:anywhere}.lprow .t small{display:block;color:var(--mut);font-size:12px}
       .lprow button{border:0;background:none;color:var(--mut);cursor:pointer;font-size:15px;line-height:1;padding:2px 4px}.lprow button[data-lp=drop]:hover{color:var(--bad)}.lprow button:hover{color:var(--ink)}
       .lpedit{display:grid;gap:6px;margin-top:6px}.lpedit label{display:grid;gap:2px;font-size:12px;color:var(--mut)}.lpedit input{font-size:13px}.lphead{display:flex;gap:8px;align-items:center;margin-top:8px}.lphint{font-size:12.5px;margin:4px 0}
-      .livebox{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:12px 0;background:var(--sub)}.lbhead{margin-bottom:6px}.lbform{display:flex;gap:8px;flex-wrap:wrap}.lbform input{flex:1;min-width:220px}#lframe{width:100%;max-width:760px;aspect-ratio:25/16;display:block;border:1px solid var(--line);border-radius:8px;background:var(--panel);margin-top:8px}#lfoot{display:flex;gap:8px 12px;margin-top:8px;flex-wrap:wrap;align-items:center}.lfresh{display:inline-flex;gap:6px;align-items:center;font-size:13px}.bres{font-size:13px;line-height:1.5}.bres .ok{color:var(--ok)}.bres .bad{color:var(--bad)}.bres .warn{color:var(--warn,#b45309)}.bres div{overflow-wrap:anywhere}.bctl{flex-wrap:wrap;justify-content:flex-end;max-width:150px}.bset summary{cursor:pointer;color:var(--ink2);font-size:13px}.bset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:4px 16px;margin-top:8px}.bset-grid>label:not(.optrow){display:block}.bset-grid input[type=number],.bset-grid select{width:100%}.bctl{display:flex;gap:4px}[hidden]{display:none!important}</style>`,
+      .livebox{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:12px 0;background:var(--sub)}.lbhead{margin-bottom:6px}.lbform{display:flex;gap:8px;flex-wrap:wrap}.lbform input{flex:1;min-width:220px}#lframe{width:100%;aspect-ratio:25/16;display:block;border:1px solid var(--line);border-radius:8px;background:var(--panel);margin-top:8px}#lfoot{display:flex;gap:8px 12px;margin-top:8px;flex-wrap:wrap;align-items:center}.lfresh{display:inline-flex;gap:6px;align-items:center;font-size:13px}.bres{font-size:13px;line-height:1.5}.bres .ok{color:var(--ok)}.bres .bad{color:var(--bad)}.bres .warn{color:var(--warn,#b45309)}.bres div{overflow-wrap:anywhere}.bctl{flex-wrap:wrap;justify-content:flex-end;max-width:150px}.bset summary{cursor:pointer;color:var(--ink2);font-size:13px}.bset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:4px 16px;margin-top:8px}.bset-grid>label:not(.optrow){display:block}.bset-grid input[type=number],.bset-grid select{width:100%}.bctl{display:flex;gap:4px}[hidden]{display:none!important}</style>`,
   );
 }
 

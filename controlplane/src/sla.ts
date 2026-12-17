@@ -53,7 +53,7 @@ export async function outages(
   const { rows } = await db.query(
     `WITH r AS (
        SELECT check_id, ts, status, lag(status) OVER w AS prev, lead(ts) OVER w AS next_ts
-       FROM runs WHERE org_id = $1 AND check_id = ANY($2) AND ts >= $3 AND ts < $4 AND NOT maintenance AND NOT manual
+       FROM runs WHERE org_id = $1 AND check_id = ANY($2) AND ts >= $3 AND ts < $4 AND NOT maintenance AND NOT manual AND suite IS DISTINCT FROM 'agent-silent'
        WINDOW w AS (PARTITION BY check_id ORDER BY ts)),
      g AS (SELECT *, sum((status IS DISTINCT FROM prev)::int) OVER (PARTITION BY check_id ORDER BY ts) AS grp FROM r)
      SELECT check_id, min(ts) AS started, (array_agg(next_ts ORDER BY ts DESC))[1] AS ended, count(*)::int AS failed_runs
@@ -83,7 +83,7 @@ export async function slaReport(
             count(r.ts) FILTER (WHERE NOT r.maintenance AND NOT r.manual AND r.status = 'passed' AND r.retry > 0)::int AS flaky,
             percentile_cont(0.5)  WITHIN GROUP (ORDER BY r.duration_ms) FILTER (WHERE r.status = 'passed' AND NOT r.maintenance AND NOT r.manual) AS p50,
             percentile_cont(0.95) WITHIN GROUP (ORDER BY r.duration_ms) FILTER (WHERE r.status = 'passed' AND NOT r.maintenance AND NOT r.manual) AS p95
-     FROM checks c LEFT JOIN runs r ON r.check_id = c.id AND r.org_id = $1 AND r.ts >= $2 AND r.ts < $3
+     FROM checks c LEFT JOIN runs r ON r.check_id = c.id AND r.org_id = $1 AND r.ts >= $2 AND r.ts < $3 AND r.suite IS DISTINCT FROM 'agent-silent'
      WHERE c.org_id = $1 AND ($4::uuid[] IS NULL OR c.id = ANY($4)) AND ($5::text IS NULL OR c.group_name = $5)
      GROUP BY c.id ORDER BY c.name`,
     [orgId, from, to, opts.checkIds ?? null, opts.group ?? null],
@@ -152,8 +152,9 @@ export async function currentStates(
   const out = new Map<string, ComponentState>();
   if (!checkIds.length) return out;
   const { rows } = await db.query(
-    `SELECT r.check_id, r.status, r.maintenance, r.ts, c.interval_seconds, c.enabled
+    `SELECT r.check_id, r.status, r.maintenance, r.ts, c.interval_seconds, c.enabled, (rr.suite = 'agent-silent') AS silent
      FROM run_latest r JOIN checks c ON c.id = r.check_id
+     LEFT JOIN runs rr ON rr.uid = r.uid AND rr.ts = r.ts AND rr.check_id = r.check_id
      WHERE r.org_id = $1 AND r.check_id = ANY($2)`,
     [orgId, checkIds],
   );
@@ -163,6 +164,7 @@ export async function currentStates(
       (r) =>
         r.check_id === id &&
         r.enabled &&
+        !r.silent && // "no agent is running this check" says nothing about the target: it reads as unknown, not down
         now - new Date(r.ts).getTime() < Math.max(3 * r.interval_seconds, 180) * 1000,
     );
     if (!mine.length) {
@@ -194,7 +196,7 @@ export async function dailyAvailability(
   start.setUTCDate(start.getUTCDate() - (days - 1));
   const { rows } = await db.query(
     `SELECT check_id, to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, count(*)::int AS total, count(*) FILTER (WHERE status = 'passed')::int AS passed
-     FROM runs WHERE org_id = $1 AND check_id = ANY($2) AND ts >= $3 AND NOT maintenance AND NOT manual GROUP BY 1, 2`,
+     FROM runs WHERE org_id = $1 AND check_id = ANY($2) AND ts >= $3 AND NOT maintenance AND NOT manual AND suite IS DISTINCT FROM 'agent-silent' GROUP BY 1, 2`,
     [orgId, checkIds, start],
   );
   for (const r of rows) {
@@ -222,7 +224,7 @@ export async function windowAvailability(
   start.setUTCDate(start.getUTCDate() - (days - 1));
   const { rows } = await db.query(
     `SELECT check_id, count(*)::int AS total, count(*) FILTER (WHERE status = 'passed')::int AS passed
-     FROM runs WHERE org_id = $1 AND check_id = ANY($2) AND ts >= $3 AND NOT maintenance AND NOT manual GROUP BY 1`,
+     FROM runs WHERE org_id = $1 AND check_id = ANY($2) AND ts >= $3 AND NOT maintenance AND NOT manual AND suite IS DISTINCT FROM 'agent-silent' GROUP BY 1`,
     [orgId, checkIds, start],
   );
   for (const r of rows) if (r.total) out.set(r.check_id, round((100 * r.passed) / r.total, 2));

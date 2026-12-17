@@ -1,0 +1,1 @@
+OpenTelemetry: each run is sent as a tree of spans, with its steps or phases at the time they ran and, under each step, the requests it made, so a trace backend draws the same waterfall as the run's page. Also new: a run-time histogram, network path and Web Vitals measures, and the check's group and tags and the agent's cloud provider and region on every point.

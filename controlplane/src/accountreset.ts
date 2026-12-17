@@ -104,7 +104,7 @@ export function registerPasswordReset(kit: AccountKit): void {
     if (bad) return page(reply.code(400), resetForm(token, row.username, bad));
     await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [
       row.user_id,
-      hashPassword(pw),
+      await hashPassword(pw),
     ]);
     await passwordChanged(db, row.user_id);
     await db.query('DELETE FROM password_tokens WHERE user_id = $1', [row.user_id]);

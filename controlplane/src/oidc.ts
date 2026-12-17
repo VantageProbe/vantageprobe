@@ -1,7 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { baseUrlFor } from './config';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { sha256, teamRolesFromGroups, cookieHeader, COOKIE_SESSION, type Role } from './auth';
+import {
+  sha256,
+  teamRolesFromGroups,
+  cookieHeader,
+  readCookie,
+  COOKIE_SESSION,
+  type Role,
+} from './auth';
+
+/** Ties a sign-in to the browser that started it, so a link an attacker started cannot finish in someone else's browser. */
+const COOKIE_OIDC_STATE = 'cs_oidc_state';
 import { auditWrite } from './audit';
 import type { Config } from './config';
 import type { Db } from './db';
@@ -331,6 +341,10 @@ export function registerOidc(app: FastifyInstance, db: Db, cfg: Config, fetcher?
       `INSERT INTO oidc_logins (state_hash, verifier, nonce, next, expires_at) VALUES ($1,$2,$3,$4, now() + interval '10 minutes')`,
       [sha256(state), verifier, nonce, /^\/(?!\/)/.test(next) ? next : null],
     );
+    reply.header(
+      'set-cookie',
+      cookieHeader(cfg, COOKIE_OIDC_STATE, state, 600, req.protocol === 'https'),
+    );
     try {
       return reply.redirect(
         await client.authorizeUrl(
@@ -353,7 +367,8 @@ export function registerOidc(app: FastifyInstance, db: Db, cfg: Config, fetcher?
         401,
         `The identity provider refused the sign-in: ${String(q.error_description || q.error).slice(0, 200)}`,
       );
-    const row = q.state
+    const bound = q.state && readCookie(req, COOKIE_OIDC_STATE) === String(q.state);
+    const row = bound
       ? (
           await db.query(
             'DELETE FROM oidc_logins WHERE state_hash = $1 AND expires_at > now() RETURNING verifier, nonce, next',
@@ -363,6 +378,10 @@ export function registerOidc(app: FastifyInstance, db: Db, cfg: Config, fetcher?
       : null; // single use
     if (!row || !q.code)
       return fail(reply, 400, 'That sign-in expired or was not started here. Try again.');
+    reply.header(
+      'set-cookie',
+      cookieHeader(cfg, COOKIE_OIDC_STATE, '', 0, req.protocol === 'https'),
+    );
     let result: Awaited<ReturnType<typeof provision>>;
     try {
       const { claims, groups } = await client.complete(
@@ -401,7 +420,13 @@ export function registerOidc(app: FastifyInstance, db: Db, cfg: Config, fetcher?
     await auditWrite(db, { actor: result.username, action: 'login', req, detail: 'via oidc' });
     reply.header(
       'set-cookie',
-      cookieHeader(cfg, COOKIE_SESSION, await createSession(db, result.userId), 7 * 86400),
+      cookieHeader(
+        cfg,
+        COOKIE_SESSION,
+        await createSession(db, result.userId),
+        7 * 86400,
+        req.protocol === 'https',
+      ),
     );
     return reply.redirect(row.next ?? '/');
   });

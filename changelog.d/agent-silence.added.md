@@ -1,0 +1,1 @@
+A check whose agents have all stopped reporting now fails with "No agent has reported for N minutes" instead of keeping its last passing result. It counts as silent after three check intervals or five minutes, whichever is longer; agents that were never seen are ignored.

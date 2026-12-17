@@ -180,6 +180,32 @@ class Relationships(unittest.TestCase):
                             self.assertEqual(sc["capabilities"]["drop"], ["ALL"])
 
 
+class NetworkPolicyTests(unittest.TestCase):
+    def test_off_by_default(self):
+        self.assertEqual(of_kind(render(values=BASE), "NetworkPolicy"), [])
+
+    def test_database_only_accepts_the_control_plane(self):
+        objs = render(values=merge(BASE, {"networkPolicy": {"enabled": True}}))
+        np = named(objs, "NetworkPolicy", "t-vantageprobe-postgresql")
+        db = named(objs, "StatefulSet", "t-vantageprobe-postgresql")
+        cp = named(objs, "Deployment", "t-vantageprobe-controlplane")
+        self.assertEqual(np["spec"]["podSelector"]["matchLabels"], db["spec"]["template"]["metadata"]["labels"] | np["spec"]["podSelector"]["matchLabels"])
+        src = np["spec"]["ingress"][0]["from"][0]["podSelector"]["matchLabels"]
+        for k, v in src.items():
+            self.assertEqual(cp["spec"]["template"]["metadata"]["labels"][k], v)
+
+
+    def test_control_plane_cannot_reach_the_metadata_address(self):
+        objs = render(values=merge(BASE, {"networkPolicy": {"enabled": True}}))
+        np = named(objs, "NetworkPolicy", "t-vantageprobe-controlplane-egress")
+        self.assertEqual(np["spec"]["policyTypes"], ["Egress"])
+        blocks = [t["ipBlock"] for t in np["spec"]["egress"][0]["to"]]
+        self.assertIn("169.254.0.0/16", blocks[0]["except"])
+        self.assertIn("fd00:ec2::254/128", blocks[1]["except"])
+        off = render(values=merge(BASE, {"networkPolicy": {"enabled": True, "blockMetadata": False}}))
+        self.assertEqual([o["metadata"]["name"] for o in of_kind(off, "NetworkPolicy")], ["t-vantageprobe-postgresql"])
+
+
 class ControlPlane(unittest.TestCase):
     def test_one_replica_stops_before_the_next_starts_and_has_no_budget(self):
         objs = render(values=BASE)
@@ -246,6 +272,14 @@ class ControlPlane(unittest.TestCase):
         without = named(render(values=external), "Deployment", "t-vantageprobe-controlplane")["spec"]["template"]["spec"]
         self.assertNotIn("initContainers", without)
         self.assertEqual(of_kind(render(values=external), "StatefulSet"), [])
+
+    def test_an_owner_connection_for_migrations_reaches_the_secret_only_when_given(self):
+        plain = named(render(values=BASE), "Secret", "t-vantageprobe")["stringData"]
+        self.assertNotIn("DATABASE_ADMIN_URL", plain)
+        split = merge(BASE, {"postgresql": {"enabled": False}, "secrets": {"DATABASE_URL": "postgresql://rt@db/x", "DATABASE_ADMIN_URL": "postgresql://owner@db/x"}})
+        data = named(render(values=split), "Secret", "t-vantageprobe")["stringData"]
+        self.assertEqual(data["DATABASE_ADMIN_URL"], "postgresql://owner@db/x")
+        self.assertEqual(data["DATABASE_URL"], "postgresql://rt@db/x")
 
     def test_the_ingress_reaches_the_service_by_port_name(self):
         objs = render(file=CHART / "ci" / "production-values.yaml")

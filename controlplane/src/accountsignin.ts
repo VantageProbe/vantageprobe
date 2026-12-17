@@ -79,7 +79,10 @@ export function registerSignIn(kit: AccountKit): void {
   ) {
     await auditWrite(db, { actor: username, action: 'login', req });
     const token = await createSession(db, userId);
-    reply.header('set-cookie', cookieHeader(cfg, COOKIE_SESSION, token, 7 * 86400));
+    reply.header(
+      'set-cookie',
+      cookieHeader(cfg, COOKIE_SESSION, token, 7 * 86400, req.protocol === 'https'),
+    );
     return reply.redirect(/^\/(?!\/)/.test(next) && !next.startsWith('/login') ? next : '/');
   }
 
@@ -153,8 +156,8 @@ export function registerSignIn(kit: AccountKit): void {
     const sid = readCookie(req, COOKIE_SESSION);
     if (sid) await endSession(db, sid);
     reply.header('set-cookie', [
-      cookieHeader(cfg, COOKIE_SESSION, '', 0),
-      cookieHeader(cfg, COOKIE_ORG, '', 0),
+      cookieHeader(cfg, COOKIE_SESSION, '', 0, req.protocol === 'https'),
+      cookieHeader(cfg, COOKIE_ORG, '', 0, req.protocol === 'https'),
     ]);
     return reply.redirect('/login');
   });
@@ -162,7 +165,10 @@ export function registerSignIn(kit: AccountKit): void {
   ui.post('/org/switch', async (req, reply) => {
     const slug = String((req.body as Input).org ?? '');
     if (U(req).orgs.some((o) => o.slug === slug))
-      reply.header('set-cookie', cookieHeader(cfg, COOKIE_ORG, slug, 365 * 86400));
+      reply.header(
+        'set-cookie',
+        cookieHeader(cfg, COOKIE_ORG, slug, 365 * 86400, req.protocol === 'https'),
+      );
     return reply.redirect('/');
   });
 }

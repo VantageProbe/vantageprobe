@@ -1,0 +1,95 @@
+# Every ${...} inside a SQL template literal passed to .query(), one per line as file::expression, each reviewed: a constant, a column or
+# table from a fixed list, a number that was clamped, or an id taken from the database (never a request value). A new one fails
+# sqlinterp.test.ts until it is read by a person and added here. Values from a request go in as $1, $2 parameters.
+src/alerts.ts::where
+src/apiops.ts::table
+src/audit/chain.ts::opts.upTo !== undefined ? 'AND id <= $2' : ''
+src/audit/describe.ts::table
+src/audit/read.ts::PAGE + 1
+src/audit/read.ts::f.where
+src/audit/routes.ts::!(u.superadmin && q.scope === 'all') ? 'WHERE org_id = $1' : ''
+src/audit/routes.ts::asc ? 'ASC' : 'DESC'
+src/audit/routes.ts::f.where
+src/audit/routes.ts::limit
+src/audit/stream.ts::BATCH
+src/auditsnap.ts::col
+src/auditsnap.ts::cond
+src/auditsnap.ts::table
+src/boards.ts::isUuid(s) ? 'id = $2::uuid' : 'slug = $2'
+src/changes.ts::SCOPE
+src/chartdata.ts::args.length + 1
+src/chartdata.ts::join
+src/chartdata.ts::usable
+src/chartdata.ts::val
+src/chartdata.ts::where
+src/checkroutes.ts::ACTIVE_NOW
+src/demo.ts::t
+src/demo/realusers.ts::DEMO_APP_LABEL
+src/dispatch.ts::by$
+src/dispatch.ts::params.length + 2
+src/dispatch.ts::params.length + 3
+src/dispatch.ts::t$
+src/dispatch.ts::where
+src/endpointpages.ts::col
+src/endpointpages.ts::stats('r')
+src/endpointpages.ts::w
+src/endpointpages.ts::win
+src/endpoints.ts::REPORT_EVERY_SQL
+src/explain.ts::SCOPE
+src/explore.ts::agg
+src/explore.ts::cnt
+src/explore.ts::sql
+src/explore.ts::src.from
+src/explore.ts::where
+src/ingest.ts::columns.join(', ')
+src/ingest.ts::table
+src/insights.ts::inWindow
+src/maintenance.ts::ACTIVE_NOW
+src/maintroutes.ts::ACTIVE_NOW
+src/manage.ts::ruleSql
+src/manage.ts::table
+src/measurealerts.ts::a.asn ? 'AND h.asn = $4' : ''
+src/metricsmore.ts::OFFLINE_AFTER_FACTOR
+src/metricsmore.ts::REPORT_EVERY_SQL
+src/netmeasures.ts::num('hop_count')
+src/netmeasures.ts::num('jitter_ms')
+src/netmeasures.ts::num('proxy,avg_ms')
+src/netmeasures.ts::num('proxy,jitter_ms')
+src/netmeasures.ts::num('tcp,segments_out')
+src/netmeasures.ts::used
+src/networkpage.ts::CROSS
+src/networkpage.ts::FROM
+src/networkpage.ts::PERIOD
+src/networkpage.ts::step
+src/overviewroutes.ts::OK
+src/overviewroutes.ts::RUNS
+src/overviewroutes.ts::check ? 'AND (w.check_id IS NULL OR w.check_id = $3)' : ''
+src/overviewroutes.ts::check ? 'AND check_slug = $3' : ''
+src/overviewroutes.ts::org
+src/overviewroutes.ts::sel
+src/overviewroutes.ts::timed
+src/partitions.ts::p.name
+src/releasegate.ts::SCOPE
+src/routehistory.ts::RUNS
+src/rumroutes.ts::BREAKDOWNS[by].sql
+src/rumroutes.ts::vitalsSelect()
+src/runcompare.ts::ago
+src/runcompare.ts::sameAgent ? 'AND agent_uuid IS NOT DISTINCT FROM $5' : ''
+src/runroutes.ts::SCOPE
+src/runroutes.ts::from
+src/runroutes.ts::off
+src/runroutes.ts::size + 1
+src/runroutes.ts::where
+src/scheduler.ts::t
+src/scheduler.ts::table
+src/scheduler.ts::where
+src/scim.ts::COLS
+src/scim.ts::count
+src/scim.ts::start - 1
+src/scim.ts::where
+src/slo.ts::SCOPE
+src/storage.ts::BUCKET_SQL
+src/wake.ts::ch
+src/wake.ts::channel
+src/why.ts::base
+src/partitions.ts::Math.max(1, Math.floor(slice))

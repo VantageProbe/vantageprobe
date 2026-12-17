@@ -1,0 +1,1 @@
+Failed or slow runs show a "where to look first" sentence that ranks the likely causes from what the run recorded: the stage it stopped at, the status, the connection counters and the agent's own load.

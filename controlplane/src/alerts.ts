@@ -1,12 +1,15 @@
+import { outboundFetch } from './destinations';
 import { recentChangesText } from './changes';
 import { explainRun } from './why';
 import { plainFailure } from './explain';
 import type { Db } from './db';
 import type { Config } from './config';
 import { activeWindow } from './maintenance';
-import { deliver, type ChannelKind } from './notify';
+import type { AlertEvent, ChannelKind } from './notify';
+import { attempt, enqueue, setEvent, type Notice, type Told } from './alertoutbox';
 import type { Settings } from './channelsettings';
 import { systemAgent } from './heartbeat';
+import { SILENT_SUITE } from './agentsilence';
 import { render, TemplateError, type Fields } from './templating';
 import type { Mailer } from './mailer';
 import { startWorkflows, type WfFetch } from './workflows';
@@ -139,12 +142,14 @@ export type RuleKind =
   | 'duration_over_ms'
   | 'dest_loss_over_pct'
   | 'duration_anomaly'
+  | 'no_data'
   | keyof typeof METRIC_RULES;
 export const RULE_KINDS: string[] = [
   'consecutive_failures',
   'duration_over_ms',
   'dest_loss_over_pct',
   'duration_anomaly',
+  'no_data',
   ...Object.keys(METRIC_RULES),
 ];
 
@@ -196,6 +201,8 @@ function describeKind(rule: Rule): string {
       return `destination loss over ${rule.threshold}% for ${rule.consecutive} run(s)`;
     case 'duration_anomaly':
       return `slower than usual for ${rule.consecutive} run(s)`;
+    case 'no_data':
+      return 'no agent is reporting for it (nothing is running, which is not the same as failing)';
     default: {
       const m = METRIC_RULES[rule.kind];
       const u = m.unit.trim();
@@ -221,6 +228,8 @@ export function readingOf(
         : '';
     case 'dest_loss_over_pct':
       return latest.dest_loss_pct != null ? `${latest.dest_loss_pct}% loss` : '';
+    case 'no_data':
+      return latest.suite === SILENT_SUITE ? (latest.error ?? 'no data') : 'reporting';
     default: {
       const m = METRIC_RULES[rule.kind as keyof typeof METRIC_RULES];
       const v = m && latest.data ? m.read(latest.data) : null;
@@ -317,15 +326,26 @@ interface Latest {
   duration_ms: number | null;
   dest_loss_pct: number | null;
   error: string | null;
+  suite?: string | null;
   data: Data | null;
 }
 
 async function recent(db: Db, rule: Rule, ctx: RunCtx): Promise<Latest[]> {
+  // A "no data" rule looks at the check's newest result from anyone: silence is a fact about the check, not about one agent.
+  // Every other rule leaves the silent-agent notes out, so "nothing is running" is never counted as a failure.
+  if (rule.kind === 'no_data')
+    return (
+      await db.query<Latest>(
+        `SELECT status, duration_ms, dest_loss_pct, error, suite, extra->'data' AS data FROM runs
+       WHERE check_id = $1 AND NOT manual ORDER BY ts DESC, uid DESC LIMIT 1`,
+        [ctx.checkId],
+      )
+    ).rows;
   return (
     await db.query<Latest>(
-      `SELECT status, duration_ms, dest_loss_pct, error, extra->'data' AS data FROM runs
-     WHERE check_id = $1 AND agent_uuid = $2 AND NOT manual ORDER BY ts DESC, uid DESC LIMIT $3`,
-      [ctx.checkId, ctx.agentId, rule.consecutive],
+      `SELECT status, duration_ms, dest_loss_pct, error, suite, extra->'data' AS data FROM runs
+     WHERE check_id = $1 AND agent_uuid = $2 AND NOT manual AND suite IS DISTINCT FROM $4 ORDER BY ts DESC, uid DESC LIMIT $3`,
+      [ctx.checkId, ctx.agentId, rule.consecutive, SILENT_SUITE],
     )
   ).rows;
 }
@@ -345,6 +365,28 @@ export interface Baseline {
  * history for it (traffic and load follow the working week), otherwise all of it. null until there
  * are 30 runs to learn from.
  */
+const baselines = new Map<string, { at: number; value: Baseline | null }>();
+/**
+ * baselineFor, reused for `cfg.baselineCacheSeconds`. Working it out reads two weeks of a check's runs, and every result of a check with a
+ * baseline rule asks for it; a figure built from two weeks of history (leaving out the last hour) does not change in five minutes.
+ */
+async function baselineCached(
+  db: Db,
+  cfg: Config,
+  checkId: string,
+  agentId: string,
+): Promise<Baseline | null> {
+  const ttl = cfg.baselineCacheSeconds * 1000;
+  if (!ttl) return baselineFor(db, checkId, agentId);
+  const key = `${checkId}/${agentId}`;
+  const hit = baselines.get(key);
+  if (hit && Date.now() - hit.at < ttl) return hit.value;
+  const value = await baselineFor(db, checkId, agentId);
+  if (baselines.size > 5000) baselines.clear();
+  baselines.set(key, { at: Date.now(), value });
+  return value;
+}
+
 export async function baselineFor(
   db: Db,
   checkId: string,
@@ -379,6 +421,8 @@ export const anomalyLimit = (b: Baseline, k: number): number =>
   Math.max(b.median + k * 1.4826 * b.mad, b.median * 1.3, b.median + 50);
 
 function conditionMet(rule: Rule, rows: Latest[], baseline?: Baseline | null): boolean {
+  // "no data" is about the check as a whole: its newest result is the sweep's note that no agent is reporting
+  if (rule.kind === 'no_data') return rows[0]?.suite === SILENT_SUITE;
   if (rows.length < rule.consecutive) return false;
   const t = Number(rule.threshold);
   switch (rule.kind) {
@@ -431,7 +475,7 @@ interface Quorum {
 }
 
 /** The agents that reported this check recently, and which of them currently meet the rule's condition. */
-async function quorumOf(db: Db, rule: Rule, ctx: RunCtx): Promise<Quorum> {
+async function quorumOf(db: Db, cfg: Config, rule: Rule, ctx: RunCtx): Promise<Quorum> {
   const agents = (
     await db.query(
       `SELECT DISTINCT r.agent_uuid AS id, r.agent_id AS name FROM runs r JOIN checks c ON c.id = r.check_id LEFT JOIN agents a ON a.id = r.agent_uuid
@@ -441,10 +485,29 @@ async function quorumOf(db: Db, rule: Rule, ctx: RunCtx): Promise<Quorum> {
     )
   ).rows as Array<{ id: string; name: string }>;
   const failing: Quorum['failing'] = [];
+  // every agent's latest results in one round trip (a rule with a quorum is checked at each result, so this is the hot path)
+  const byAgent = new Map<string, Latest[]>();
+  if (agents.length) {
+    const ids = agents.map((a) => a.id);
+    for (const r of (
+      await db.query<Latest & { agent: string }>(
+        `SELECT a.id AS agent, x.status, x.duration_ms, x.dest_loss_pct, x.error, x.suite, x.data
+           FROM unnest($2::uuid[]) a(id)
+           CROSS JOIN LATERAL (SELECT status, duration_ms, dest_loss_pct, error, suite, extra->'data' AS data FROM runs
+              WHERE check_id = $1 AND agent_uuid = a.id AND NOT manual AND suite IS DISTINCT FROM $4
+              ORDER BY ts DESC, uid DESC LIMIT $3) x`,
+        [ctx.checkId, ids, rule.consecutive, SILENT_SUITE],
+      )
+    ).rows) {
+      const l = byAgent.get(r.agent) ?? [];
+      l.push(r);
+      byAgent.set(r.agent, l);
+    }
+  }
   for (const a of agents) {
-    const rows = await recent(db, rule, { ...ctx, agentId: a.id });
+    const rows = byAgent.get(a.id) ?? [];
     const baseline =
-      rule.kind === 'duration_anomaly' ? await baselineFor(db, ctx.checkId, a.id) : null;
+      rule.kind === 'duration_anomaly' ? await baselineCached(db, cfg, ctx.checkId, a.id) : null;
     if (conditionMet(rule, rows, baseline)) failing.push(a);
   }
   return { failing, total: agents.length };
@@ -455,7 +518,7 @@ export async function evaluateAlerts(
   db: Db,
   cfg: Config,
   ctx: RunCtx,
-  fetchFn: FetchLike = fetch as unknown as FetchLike,
+  fetchFn: FetchLike = outboundFetch as unknown as FetchLike,
   mail?: Mailer,
 ): Promise<number> {
   const { rows: rules } = await db.query<Rule>(
@@ -478,14 +541,18 @@ export async function evaluateAlerts(
     ).rows as Rule['extra_channels'];
     const rows = await recent(db, rule, ctx);
     const baseline =
-      rule.kind === 'duration_anomaly' ? await baselineFor(db, ctx.checkId, ctx.agentId) : null;
+      rule.kind === 'duration_anomaly'
+        ? await baselineCached(db, cfg, ctx.checkId, ctx.agentId)
+        : null;
     // A quorum rule counts the agents that currently see the problem and fires when enough do; its
     // state belongs to the check (held by the hidden system agent), not to one agent.
-    const quorum = rule.min_agents ? await quorumOf(db, rule, ctx) : null;
+    const quorum =
+      rule.min_agents && rule.kind !== 'no_data' ? await quorumOf(db, cfg, rule, ctx) : null;
     const met = quorum
       ? quorum.failing.length >= rule.min_agents!
       : conditionMet(rule, rows, baseline);
-    const sid = quorum ? (await systemAgent(db, rule.org_id)).id : ctx.agentId;
+    const sid =
+      quorum || rule.kind === 'no_data' ? (await systemAgent(db, rule.org_id)).id : ctx.agentId;
     const cur = await db.query(
       `SELECT state, since, acked_at, escalated_at, last_notified, (last_notified IS NOT NULL AND last_notified < now() - make_interval(mins => $4)) AS due,
               (since < now() - make_interval(mins => $5)) AS esc_due
@@ -520,52 +587,76 @@ export async function evaluateAlerts(
       cur.rows[0].esc_due &&
       !(await activeWindow(db, ctx.checkId, ctx.agentId))
     ) {
-      const claimed = await db.query(
-        'UPDATE alert_state SET escalated_at = now() WHERE rule_id = $1 AND check_id = $2 AND agent_id = $3 AND escalated_at IS NULL',
-        [rule.id, ctx.checkId, sid],
-      );
-      if (claimed.rowCount) {
-        const link = cfg.publicUrl ? `${cfg.publicUrl}/runs/${ctx.runUid}` : '';
-        const ef = await alertFields(db, rule, ctx, {
-          next: 'firing',
-          label: 'ESCALATED',
-          reminder: false,
-          severity: 'critical',
-          link,
-          since: cur.rows[0]?.since ? new Date(cur.rows[0].since).toISOString() : '',
-          why: '',
-          changes: '',
-          quorum,
-        });
-        const message = `[ESCALATED] ${rule.name}: ${ef.check_name} from ${quorum ? 'several locations' : ctx.agentName} has been firing for ${rule.escalate_after_minutes}+ minutes with no acknowledgement${link ? ` ${link}` : ''}`;
-        ef.message = message;
-        const r = await deliver(
-          db,
-          cfg,
-          fetchFn,
-          mail,
-          {
-            kind: rule.esc_kind,
-            url: rule.esc_url,
-            sign_secret: rule.esc_sign,
-            org_id: rule.org_id,
-            settings: rule.esc_settings,
-          },
-          {
-            state: 'firing',
-            rule: rule.name,
-            check: ctx.checkSlug,
-            check_name: ef.check_name,
-            agent: ctx.agentName,
-            message,
-            run: link || undefined,
-            dedup: `${rule.id}:${ctx.checkId}:${sid}`,
-            severity: 'critical',
-            fields: ef,
-          },
+      const escSince = cur.rows[0]?.since ? new Date(cur.rows[0].since) : new Date();
+      const escChannel = {
+        name: 'escalation channel',
+        kind: rule.esc_kind,
+        url: rule.esc_url,
+        sign_secret: rule.esc_sign,
+        org_id: rule.org_id,
+        settings: rule.esc_settings,
+      };
+      const link = cfg.publicUrl ? `${cfg.publicUrl}/runs/${ctx.runUid}` : '';
+      const ef = await alertFields(db, rule, ctx, {
+        next: 'firing',
+        label: 'ESCALATED',
+        reminder: false,
+        severity: 'critical',
+        link,
+        since: cur.rows[0]?.since ? new Date(cur.rows[0].since).toISOString() : '',
+        why: '',
+        changes: '',
+        quorum,
+      });
+      const message = `[ESCALATED] ${rule.name}: ${ef.check_name} from ${quorum ? 'several locations' : ctx.agentName} has been firing for ${rule.escalate_after_minutes}+ minutes with no acknowledgement${link ? ` ${link}` : ''}`;
+      ef.message = message;
+      const escEvent: AlertEvent = {
+        state: 'firing',
+        rule: rule.name,
+        check: ctx.checkSlug,
+        check_name: ef.check_name,
+        agent: ctx.agentName,
+        message,
+        run: link || undefined,
+        dedup: `${rule.id}:${ctx.checkId}:${sid}`,
+        severity: 'critical',
+        fields: ef,
+      };
+      // claimed and queued together, like a change of state
+      let escQueued: { id: string; key: string }[] = [];
+      const client = await db.connect();
+      try {
+        await client.query('BEGIN');
+        const claimed = await client.query(
+          'UPDATE alert_state SET escalated_at = now() WHERE rule_id = $1 AND check_id = $2 AND agent_id = $3 AND escalated_at IS NULL',
+          [rule.id, ctx.checkId, sid],
         );
-        await db.query(
-          `INSERT INTO alert_events (rule_name, check_slug, agent_name, state, message, delivered, delivery_error, org_id, rule_id, check_id, agent_id, run_uid, detail) VALUES ($1,$2,$3,'escalated',$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        if (claimed.rowCount)
+          escQueued = await enqueue(client, [
+            {
+              key: `${rule.id}:${ctx.checkId}:${sid}:escalated:${escSince.toISOString()}:0`,
+              orgId: rule.org_id,
+              ruleId: rule.id,
+              checkId: ctx.checkId,
+              agentId: sid,
+              state: 'firing',
+              reminder: true, // not a change of state: never held back for being older than the state
+              since: escSince,
+              channel: escChannel,
+              event: escEvent,
+            },
+          ]);
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw e;
+      } finally {
+        client.release();
+      }
+      if (escQueued.length) {
+        const r = await attempt({ db, cfg, fetch: fetchFn, mail }, escQueued[0].id);
+        const ins = await db.query(
+          `INSERT INTO alert_events (rule_name, check_slug, agent_name, state, message, delivered, delivery_error, org_id, rule_id, check_id, agent_id, run_uid, detail) VALUES ($1,$2,$3,'escalated',$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id::text`,
           [
             rule.name,
             ctx.checkSlug,
@@ -583,6 +674,10 @@ export async function evaluateAlerts(
             }),
           ],
         );
+        await db.query('UPDATE alert_outbox SET event_id = $1 WHERE id = $2', [
+          ins.rows[0].id,
+          escQueued[0].id,
+        ]);
         fired++;
       }
     }
@@ -593,15 +688,92 @@ export async function evaluateAlerts(
       continue;
     if (reminder && (await activeWindow(db, ctx.checkId, ctx.agentId))) continue;
 
-    if (!reminder) {
-      await db.query(
-        `INSERT INTO alert_state (rule_id, check_id, agent_id, state, fired_run_uid, reading) VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (rule_id, check_id, agent_id) DO UPDATE SET state = $4, since = now(), acked_by = NULL, acked_at = NULL, ack_note = NULL, last_notified = NULL, escalated_at = NULL,
-           fired_run_uid = CASE WHEN $4 = 'firing' THEN $5 ELSE alert_state.fired_run_uid END, reading = CASE WHEN $4 = 'firing' THEN $6 ELSE alert_state.reading END`,
-        [rule.id, ctx.checkId, sid, next, ctx.runUid, readingOf(rule, rows[0], baseline)],
-      );
-    }
     const label = reminder ? 'STILL FIRING' : next === 'firing' ? 'FIRING' : 'RESOLVED';
+    const targets: {
+      name: string;
+      kind: ChannelKind;
+      url: string;
+      sign_secret: string | null;
+      settings: Settings | null;
+    }[] = [];
+    if (rule.channel_url && rule.channel_kind)
+      targets.push({
+        name: rule.channel_name ?? 'channel',
+        kind: rule.channel_kind,
+        url: rule.channel_url,
+        sign_secret: rule.channel_sign,
+        settings: rule.channel_settings,
+      });
+    for (const x of rule.extra_channels)
+      if (!targets.some((t) => t.url === x.url && t.kind === x.kind)) targets.push(x);
+    let since = cur.rows[0]?.since ? new Date(cur.rows[0].since) : new Date();
+    // What is queued here is the short form; the full text replaces it below, before the first delivery. If this process dies in
+    // between, the worker still sends this, so the team hears of the change either way.
+    const notices = (): Notice[] =>
+      targets.map((t, i) => ({
+        key: `${rule.id}:${ctx.checkId}:${sid}:${reminder ? `remind:${Date.now()}` : next}:${since.toISOString()}:${i}`,
+        orgId: rule.org_id,
+        ruleId: rule.id,
+        checkId: ctx.checkId,
+        agentId: sid,
+        state: next,
+        reminder,
+        since,
+        channel: { ...t, org_id: rule.org_id },
+        event: {
+          state: next,
+          rule: rule.name,
+          check: ctx.checkSlug,
+          agent: ctx.agentName,
+          message: `[${label}] ${rule.name}: ${ctx.checkSlug} from ${quorum ? 'several locations' : ctx.agentName}`,
+          dedup: `${rule.id}:${ctx.checkId}:${sid}`,
+          severity: rule.severity,
+          reminder,
+        },
+      }));
+    let queued: { id: string; key: string }[] = [];
+    if (!reminder) {
+      // The change of state is claimed in one statement that only succeeds from the state this run saw, so two results for the same rule
+      // arriving together (two replicas, a retried post) cannot both think they made the change and both notify. The notices are queued
+      // in the same transaction: a state that changed always has its notice waiting.
+      const params = [
+        rule.id,
+        ctx.checkId,
+        sid,
+        next,
+        ctx.runUid,
+        readingOf(rule, rows[0], baseline),
+      ];
+      const client = await db.connect();
+      try {
+        await client.query('BEGIN');
+        const claimed = cur.rows[0]
+          ? await client.query(
+              `UPDATE alert_state SET state = $4, since = now(), acked_by = NULL, acked_at = NULL, ack_note = NULL, last_notified = NULL, escalated_at = NULL,
+                 fired_run_uid = CASE WHEN $4 = 'firing' THEN $5 ELSE fired_run_uid END, reading = CASE WHEN $4 = 'firing' THEN $6 ELSE reading END
+               WHERE rule_id = $1 AND check_id = $2 AND agent_id = $3 AND state = $7 RETURNING since`,
+              [...params, state],
+            )
+          : await client.query(
+              `INSERT INTO alert_state (rule_id, check_id, agent_id, state, fired_run_uid, reading) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING since`,
+              params,
+            );
+        if (!claimed.rowCount) {
+          await client.query('ROLLBACK');
+          continue; // another result already made this change
+        }
+        since = new Date(claimed.rows[0].since);
+        if (!rule.muted) queued = await enqueue(client, notices());
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw e;
+      } finally {
+        client.release();
+      }
+    } else if (!rule.muted) {
+      queued = await enqueue(db, notices());
+    }
     const link = cfg.publicUrl ? `${cfg.publicUrl}/runs/${ctx.runUid}` : '';
     const latest = rows[0];
     const vals: Record<string, string> = {
@@ -673,53 +845,29 @@ export async function evaluateAlerts(
     if (rule.muted) {
       error = 'muted'; // recorded, not sent
     }
-    const targets: {
-      name: string;
-      kind: ChannelKind;
-      url: string;
-      sign_secret: string | null;
-      settings: Settings | null;
-    }[] = [];
-    if (rule.channel_url && rule.channel_kind)
-      targets.push({
-        name: rule.channel_name ?? 'channel',
-        kind: rule.channel_kind,
-        url: rule.channel_url,
-        sign_secret: rule.channel_sign,
-        settings: rule.channel_settings,
-      });
-    for (const x of rule.extra_channels)
-      if (!targets.some((t) => t.url === x.url && t.kind === x.kind)) targets.push(x);
-    const told: { name: string; delivered: boolean; error: string | null }[] = [];
+    const told: Told[] = [];
+    const fullEvent: AlertEvent = {
+      state: next,
+      rule: rule.name,
+      check: ctx.checkSlug,
+      check_name: fields.check_name,
+      agent: ctx.agentName,
+      message,
+      run: link || undefined,
+      dedup: `${rule.id}:${ctx.checkId}:${sid}`,
+      severity: rule.severity,
+      reminder,
+      fields,
+    };
     if (!rule.muted) {
-      for (const t of targets) {
-        const r = await deliver(
-          db,
-          cfg,
-          fetchFn,
-          mail,
-          {
-            kind: t.kind,
-            url: t.url,
-            sign_secret: t.sign_secret,
-            org_id: rule.org_id,
-            settings: t.settings,
-          },
-          {
-            state: next,
-            rule: rule.name,
-            check: ctx.checkSlug,
-            check_name: fields.check_name,
-            agent: ctx.agentName,
-            message,
-            run: link || undefined,
-            dedup: `${rule.id}:${ctx.checkId}:${sid}`,
-            severity: rule.severity,
-            reminder,
-            fields,
-          },
-        );
-        told.push({ name: t.name, delivered: r.delivered, error: r.error });
+      for (const q of queued) {
+        await setEvent(db, q.id, fullEvent);
+        const r = await attempt({ db, cfg, fetch: fetchFn, mail }, q.id);
+        told.push({
+          name: r.name || targets[Number(q.key.split(':').pop())]?.name || 'channel',
+          delivered: r.delivered,
+          error: r.error,
+        });
       }
       if (told.length) {
         delivered = told.every((t) => t.delivered);
@@ -735,9 +883,9 @@ export async function evaluateAlerts(
         'UPDATE alert_state SET last_notified = now() WHERE rule_id = $1 AND check_id = $2 AND agent_id = $3',
         [rule.id, ctx.checkId, sid],
       );
-    await db.query(
+    const ev = await db.query(
       `INSERT INTO alert_events (rule_name, check_slug, agent_name, state, message, delivered, delivery_error, org_id, rule_id, check_id, agent_id, run_uid, detail)
-       VALUES ($1,$2,$3,$4,$5,$6,$7, COALESCE((SELECT org_id FROM checks WHERE id = $8), default_org()), $9,$8,$10,$11,$12)`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7, COALESCE((SELECT org_id FROM checks WHERE id = $8), default_org()), $9,$8,$10,$11,$12) RETURNING id::text`,
       [
         rule.name,
         ctx.checkSlug,
@@ -758,6 +906,11 @@ export async function evaluateAlerts(
         }),
       ],
     );
+    if (queued.length)
+      await db.query('UPDATE alert_outbox SET event_id = $1 WHERE id = ANY($2::bigint[])', [
+        ev.rows[0].id,
+        queued.map((q) => q.id),
+      ]);
     // what the team has set up to happen next (workflows.ts): not for a repeat of a problem already announced, and not while muted
     if (!reminder && !rule.muted) {
       const c = (await db.query('SELECT tags, type FROM checks WHERE id = $1', [ctx.checkId]))

@@ -1,4 +1,5 @@
 import { registerRum } from './rum';
+import net from 'node:net';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { registerAgentApi } from './agentApi';
 import { registerAgentChannel } from './agentchannel';
@@ -24,8 +25,56 @@ import type { Deps } from './ingest';
 import { RateLimiter, limited } from './ratelimit';
 import { countResponse, readiness, selfMetrics, runtime } from './status';
 
+/**
+ * Who may say, with X-Forwarded-For, which client a request came from. `true` trusts every peer, so any
+ * client could pick the address the rate limits and the audit log see; the default trusts only peers on
+ * a private network (a reverse proxy or load balancer beside the control plane).
+ */
+export function trustedProxies(setting: string): boolean | string[] {
+  const v = setting.trim().toLowerCase();
+  if (v === 'true') return true;
+  if (v === 'false' || v === '') return false;
+  return setting
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+/**
+ * A test for "is this peer one of the proxies we believe", from the same setting Fastify gets. Fastify's own trust logic runs after the URL
+ * has been rewritten, so the status-page host mapping needs this to decide whether it may read X-Forwarded-Host.
+ */
+export function peerTrusted(setting: string): (addr: string | undefined) => boolean {
+  const t = trustedProxies(setting);
+  if (t === true) return () => true;
+  if (t === false) return () => false;
+  const list = new net.BlockList();
+  const names: Record<string, string[]> = {
+    loopback: ['127.0.0.0/8', '::1/128'],
+    linklocal: ['169.254.0.0/16', 'fe80::/10'],
+    uniquelocal: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'],
+  };
+  for (const entry of t.flatMap((e) => names[e.toLowerCase()] ?? [e])) {
+    const [ip, bits] = entry.split('/');
+    const v6 = net.isIPv6(ip);
+    if (!net.isIP(ip)) continue;
+    if (bits === undefined) list.addAddress(ip, v6 ? 'ipv6' : 'ipv4');
+    else list.addSubnet(ip, Number(bits), v6 ? 'ipv6' : 'ipv4');
+  }
+  return (addr) => {
+    if (!addr) return false;
+    const a = addr.replace(/^::ffff:/i, '');
+    return net.isIP(a) ? list.check(a, net.isIPv6(a) ? 'ipv6' : 'ipv4') : false;
+  };
+}
+
 export function buildApp(deps: Deps, logger: boolean | object = false): FastifyInstance {
-  const app = Fastify({ logger, trustProxy: true, rewriteUrl: (req) => rewriteUrl(req) });
+  const fromProxy = peerTrusted(deps.cfg.trustedProxies);
+  const app = Fastify({
+    logger,
+    trustProxy: trustedProxies(deps.cfg.trustedProxies),
+    rewriteUrl: (req) => rewriteUrl(req, fromProxy(req.socket?.remoteAddress)),
+  });
   runtime.otlp = deps.otlp;
   app.addHook('onClose', async () => {
     stopDomains();
@@ -43,12 +92,10 @@ export function buildApp(deps: Deps, logger: boolean | object = false): FastifyI
     setDefault(reply, 'x-frame-options', 'SAMEORIGIN'); // no other site can frame a page and click for the person looking at it
     setDefault(reply, 'referrer-policy', 'same-origin'); // addresses carry run and check ids; they stay between this server's own pages
     setDefault(reply, 'permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-    // Evidence comes from agents. Anything in it that a browser would run (a saved page, an SVG) is
-    // sandboxed so it cannot act as the
-    // signed-in person. The Playwright report is the exception: it is a page of its own that loads
-    // its data from its own folder, which
-    // a sandbox forbids, and it comes from the agent's own test run.
-    if (req.url.startsWith('/artifacts/') && !/^\/artifacts\/[^/]+\/html\//.test(req.url))
+    // Evidence comes from agents. Anything in it that a browser would run (a saved page, an SVG, a report from a different Playwright
+    // version) is sandboxed so it cannot act as the signed-in person. The Playwright report and its trace viewer are served from the copy
+    // this server ships (reportviewer.ts), which sets its own policy and is skipped here.
+    if (req.url.startsWith('/artifacts/') && !reply.hasHeader('content-security-policy'))
       reply.header('content-security-policy', 'sandbox allow-scripts allow-popups allow-downloads');
   });
   app.get('/healthz', async () => ({ ok: true, rls: deps.db.rls })); // liveness: the process answers

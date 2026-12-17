@@ -120,6 +120,11 @@
       },
       "additionalProperties": false
     },
+    "networkPolicy": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" }, "blockMetadata": { "type": "boolean" } },
+      "additionalProperties": false
+    },
     "ingress": {
       "type": "object",
       "properties": {
@@ -210,6 +215,9 @@
           "type": "string"
         },
         "DATABASE_URL": {
+          "type": "string"
+        },
+        "DATABASE_ADMIN_URL": {
           "type": "string"
         },
         "METRICS_TOKEN": {

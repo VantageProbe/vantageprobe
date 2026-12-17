@@ -1,0 +1,1 @@
+The recorder lists what it has recorded before anything is added: in the editor's live browser each recorded step can be removed (with undo) or have its name or text corrected first, and the full-page recorder can edit a step's name and text as well as remove it.

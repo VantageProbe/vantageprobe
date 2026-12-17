@@ -49,6 +49,8 @@ import { registerServerSettings } from './serversettings';
 import { registerCertificates } from './certstore';
 import type { UiKit } from './uikit';
 import { readAll, withTraceFallback } from './tracefallback';
+import { composeReport, readCapped, traceViewerFile, viewer } from './reportviewer';
+import fs from 'node:fs';
 
 // The check form helpers moved to checkform.ts; they are re-exported here because other modules
 // import them from './ui'.
@@ -151,23 +153,66 @@ export function registerUi(app: FastifyInstance, deps: Deps): void {
     // Evidence, either from the folder or from an object store: same URLs, same team check (the hook
     // above), streamed through here with Range support so videos seek. Text evidence is stored
     // compressed and unpacked on the way out (see evidence.ts).
+    // The Playwright report and its trace viewer are the copy this server ships, with only the report's data taken from the run (see
+    // reportviewer.ts). Anything else from a run, and a report this server cannot recognise, is served as a file under a sandbox.
+    const PINNED = "frame-ancestors 'self'";
+    const MIME: Record<string, string> = {
+      html: 'text/html; charset=utf-8',
+      js: 'text/javascript; charset=utf-8',
+      css: 'text/css; charset=utf-8',
+      svg: 'image/svg+xml',
+      png: 'image/png',
+      json: 'application/json',
+      webmanifest: 'application/manifest+json',
+      ttf: 'font/ttf',
+      woff2: 'font/woff2',
+      wasm: 'application/wasm',
+    };
     ui.get('/artifacts/*', async (req, reply) => {
       const rest = decodeURIComponent((req.params as { '*': string })['*']);
       const [uid, ...parts] = rest.split('/');
+      const rel = parts.join('/');
+      const range = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      const v = uid && !uid.startsWith('.') ? viewer() : null;
+      if (v && /^html\/trace(\/.*)?$/.test(rel)) {
+        const f = traceViewerFile(v, rel.slice('html/trace'.length).replace(/^\//, ''));
+        if (!f) return reply.code(404).send('Not found');
+        const ext = path.extname(f).slice(1);
+        reply
+          .header('content-security-policy', PINNED)
+          .header('x-content-type-options', 'nosniff')
+          .header('cache-control', 'private, max-age=3600')
+          .type(MIME[ext] ?? 'application/octet-stream');
+        if (ext === 'html' && path.basename(f) === 'index.html')
+          return reply.send(withTraceFallback(fs.readFileSync(f, 'utf8')));
+        return reply.send(fs.createReadStream(f));
+      }
+      if (v && /^html\/?(index\.html)?$/.test(rel)) {
+        const raw = await evidenceFor(cfg).open(uid, 'html/index.html');
+        if (raw?.status === 200) {
+          const file = await readCapped(raw.body);
+          const page = file === null ? null : composeReport(v, file);
+          if (page)
+            return reply
+              .code(200)
+              .header('content-security-policy', PINNED)
+              .header('x-content-type-options', 'nosniff')
+              .header('cache-control', 'private, no-cache')
+              .type('text/html; charset=utf-8')
+              .send(page);
+        } else raw?.body.resume?.();
+      }
       const o =
         uid && parts.length && !uid.startsWith('.')
-          ? await evidenceFor(cfg).open(
-              uid,
-              parts.join('/'),
-              typeof req.headers.range === 'string' ? req.headers.range : undefined,
-            )
+          ? await evidenceFor(cfg).open(uid, rel, range)
           : null;
       if (!o) return reply.code(404).send('Not found');
-      for (const [k, v] of Object.entries(o.headers)) reply.header(k, v);
+      for (const [k, val] of Object.entries(o.headers))
+        if (k.toLowerCase() !== 'content-security-policy') reply.header(k, val);
       reply.header('x-content-type-options', 'nosniff');
-      // The Playwright report's trace viewer needs a service worker, which a browser allows only over HTTPS (or on localhost). Elsewhere it is a blank
-      // page, so it is given a few lines that say so and offer the trace to download instead.
-      if (o.status === 200 && /^html\/trace\/index\.html$/.test(parts.join('/'))) {
+      // A trace viewer served from the run (this server has none of its own) needs a service worker, which a browser allows only over HTTPS
+      // (or on localhost). Elsewhere it is a blank page, so it is given a few lines that say so and offer the trace to download instead.
+      if (o.status === 200 && /^html\/trace\/index\.html$/.test(rel)) {
         const page = await readAll(o.body);
         reply
           .header('cache-control', 'no-store')

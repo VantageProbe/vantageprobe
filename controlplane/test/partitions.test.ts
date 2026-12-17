@@ -2,14 +2,17 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { addCheckVia, makeApp, type TestCtx } from './helpers';
 import {
+  _resetSkippedPartitionDrops,
   dropOldPartitions,
   dropOldRunPartitions,
   ensurePartitions,
   ensureRunPartitions,
   listPartitions,
   listRunPartitions,
+  skippedPartitionDrops,
 } from '../src/partitions';
 import { retentionTick } from '../src/scheduler';
+import { trimOldRunRows } from '../src/partitions';
 
 describe('runs partitioned by month', () => {
   let ctx: TestCtx;
@@ -156,6 +159,31 @@ describe('runs partitioned by month', () => {
     assert.equal((await ctx.db.query(`SELECT count(*)::int AS n FROM runs`)).rows[0].n, before - 1);
   });
 
+  it('counts a partition drop skipped when a lock cannot be had in time', async () => {
+    const old = month(-9);
+    await ctx.db.query(`SELECT runs_ensure_partition($1::date)`, [old.toISOString().slice(0, 10)]);
+    const name = `runs_p${old.getUTCFullYear()}${String(old.getUTCMonth() + 1).padStart(2, '0')}`;
+    assert.ok((await listRunPartitions(ctx.db)).some((p) => p.name === name));
+    _resetSkippedPartitionDrops();
+    const holder = await ctx.db.connect();
+    try {
+      await holder.query('BEGIN');
+      // SHARE blocks DROP (needs ACCESS EXCLUSIVE) but still lets catalog reads and COUNT finish,
+      // so listPartitions does not hang the way ACCESS EXCLUSIVE would.
+      await holder.query(`LOCK TABLE ${name} IN SHARE MODE`);
+      const before = skippedPartitionDrops();
+      await dropOldPartitions(ctx.db, 'runs', new Date(Date.now() - 90 * 86400_000), true);
+      assert.ok(skippedPartitionDrops() > before, 'skipped drop is counted');
+      assert.ok(
+        (await listRunPartitions(ctx.db)).some((p) => p.name === name),
+        'the locked month is still there',
+      );
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
+  });
+
   it('partitions the run detail tables by month and the real-user and device tables by day, each partition locked down and tuned', async () => {
     await ensurePartitions(ctx.db);
     const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -251,6 +279,36 @@ describe('runs partitioned by month', () => {
     assert.deepEqual(
       (await ctx.db.query(`SELECT page FROM rum_views ORDER BY page`)).rows.map((r) => r.page),
       ['/now'],
+    );
+  });
+  it('trims the cutoff month in slices, runs and detail rows together, and keeps what is newer', async () => {
+    const d = month(0);
+    const early = [1, 2, 3].map(
+      (n) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), n, 1)),
+    );
+    const late = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 27, 1));
+    const cutoff = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 10));
+    for (const [i, ts] of [...early, late].entries()) {
+      await insert(`job-trim${i}`, ts.toISOString());
+      await ctx.db.query(
+        `INSERT INTO run_steps (run_uid, step, ms, org_id, ts) VALUES ($1,'TOTAL',5,$2,$3)`,
+        [`job-trim${i}`, orgId, ts.toISOString()],
+      );
+    }
+    const older = (
+      await ctx.db.query(`SELECT count(*)::int AS n FROM runs WHERE ts < $1`, [cutoff])
+    ).rows[0].n; // includes rows other tests left in the default partition
+    const gone = await trimOldRunRows(ctx.db, cutoff, 2); // slices of two, so the loop has to go round
+    assert.equal(gone, older);
+    assert.ok(gone >= 3);
+    const left = (
+      await ctx.db.query(`SELECT run_uid FROM run_steps WHERE run_uid LIKE 'job-trim%'`)
+    ).rows.map((r) => r.run_uid);
+    assert.deepEqual(left, ['job-trim3'], 'old detail rows went with their runs');
+    assert.equal(
+      (await ctx.db.query(`SELECT count(*)::int AS n FROM runs WHERE uid LIKE 'job-trim%'`)).rows[0]
+        .n,
+      1,
     );
   });
 });

@@ -77,7 +77,7 @@ export function registerTwoFactor(kit: AccountKit): void {
       )
     ).rows[0];
     if (!row?.totp_enabled) return back(reply, 'err', 'Two-factor sign-in is not on.');
-    if (!verifyPassword(String(b.password ?? ''), row.password_hash))
+    if (!(await verifyPassword(String(b.password ?? ''), row.password_hash)))
       return back(reply, 'err', 'Password is wrong.');
     const secret = totpSecretOf(u.userId, row.totp_secret ?? '');
     const ok =

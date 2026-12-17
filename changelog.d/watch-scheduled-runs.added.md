@@ -1,0 +1,1 @@
+A scheduled run in progress can be opened and watched: click "Running" in the checks list or "Watch" on the check page. You see where it is, how long it has run against its limit, and the result when it ends. Only runs you start yourself can be cancelled.

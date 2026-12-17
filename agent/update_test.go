@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -228,5 +230,57 @@ func TestRunningAgentUpdatesItselfAndExits(t *testing.T) {
 	}
 	if got := versionOf(t, oldBin); !strings.Contains(got, "2.1.0") {
 		t.Fatalf("the executable should now be 2.1.0, it reports %q", got)
+	}
+}
+
+func TestSelfUpdateRequiresTheReleaseSignatureWhenAKeyIsSet(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	_, otherPriv, _ := ed25519.GenerateKey(nil)
+	key := base64.StdEncoding.EncodeToString(pub)
+	u := &updater{goos: runtime.GOOS, goarch: runtime.GOARCH}
+	sums := fmt.Sprintf("%s  %s\n", strings.Repeat("a", 64), u.assetName())
+	sign := func(k ed25519.PrivateKey, msg string) string {
+		return base64.StdEncoding.EncodeToString(ed25519.Sign(k, []byte(msg)))
+	}
+	serve := func(sig string) *updater {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch strings.TrimPrefix(r.URL.Path, "/") {
+			case "LATEST":
+				fmt.Fprintln(w, "9.9.9")
+			case "SHA256SUMS":
+				fmt.Fprint(w, sums)
+			case "SHA256SUMS.ed25519":
+				if sig == "" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, sig)
+			default:
+				http.NotFound(w, r) // the archive: only reached when the signature passed
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return &updater{base: srv.URL, client: srv.Client(), exe: filepath.Join(t.TempDir(), "agent"), current: "1.0.0", goos: runtime.GOOS, goarch: runtime.GOARCH}
+	}
+	t.Setenv("UPDATE_PUBLIC_KEY", key)
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		sig  string
+		want string
+	}{
+		"no signature published":     {"", "SHA256SUMS.ed25519"},
+		"signed by another key":      {sign(otherPriv, sums), "not signed by the update key"},
+		"signature of other content": {sign(priv, sums+"x"), "not signed by the update key"},
+		"garbage":                    {"%%%", "not signed by the update key"},
+		"valid signature":            {sign(priv, sums), "HTTP 404"}, // got past the signature to the archive download
+	} {
+		_, applied, err := serve(c.sig).check(ctx)
+		if err == nil || applied || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: applied=%v err=%v, want error containing %q", name, applied, err, c.want)
+		}
+	}
+	t.Setenv("UPDATE_PUBLIC_KEY", "not-a-key")
+	if _, _, err := serve(sign(priv, sums)).check(ctx); err == nil || !strings.Contains(err.Error(), "not a base64 Ed25519") {
+		t.Errorf("a malformed key must refuse updates, got %v", err)
 	}
 }

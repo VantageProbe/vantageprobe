@@ -1,6 +1,6 @@
 import type { Db } from './db';
 import type { Config } from './config';
-import { checkDestination } from './destinations';
+import { checkDestination, outboundFetch } from './destinations';
 import { loadSecretValues, unavailableSecrets } from './secrets';
 import type { WfFetch } from './workflows';
 
@@ -140,7 +140,7 @@ export async function chat(
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), LIMITS.timeoutMs);
   try {
-    const res = await (deps.fetch ?? (fetch as unknown as WfFetch))(url, {
+    const res = await (deps.fetch ?? (outboundFetch as unknown as WfFetch))(url, {
       method: 'POST',
       headers,
       body,

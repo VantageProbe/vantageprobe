@@ -6,7 +6,7 @@ Pull the new images (or `git pull` and rebuild) and `docker compose up -d`. Migr
 
 ## Backups and restore
 
-`deploy/backup.sh /backups` dumps the database and the evidence volume; run it nightly from cron. Restore with `./deploy/restore.sh /backups/db-<stamp>.dump /backups/artifacts-<stamp>.tar.gz` and restart the control plane. The script recreates the `vantageprobe_app` database role first: a dump cannot carry roles, and without it every team-isolation policy would fail to restore and the control plane would run with isolation off. With `RLS_REQUIRED=true` (the default in `docker-compose.yml`) the control plane refuses to start, and `/readyz` reports not ready, whenever row-level security is not active, so a restore that lost it cannot go unnoticed.
+`deploy/backup.sh /backups` dumps the database, the evidence volume and the tests-repo volume; run it nightly from cron. The three archives share a stamp but are taken **one after another, not at one point in time** — a restore can leave a run pointing at evidence or a tests tree that was not yet (or no longer) on disk, so restore a matching stamp set together. Restore with `./deploy/restore.sh /backups/db-<stamp>.dump /backups/artifacts-<stamp>.tar.gz` (and optionally the `testsrepo-<stamp>.tar.gz` into the tests volume) and restart the control plane. The script recreates the `vantageprobe_app` database role first: a dump cannot carry roles, and without it every team-isolation policy would fail to restore and the control plane would run with isolation off. With `RLS_REQUIRED=true` (the default in `docker-compose.yml`) the control plane refuses to start, and `/readyz` reports not ready, whenever row-level security is not active, so a restore that lost it cannot go unnoticed.
 
 `./deploy/restore-test.sh` proves a restore end to end on throwaway containers: it fills one Postgres through the real migrations, dumps it, restores into a second brand-new Postgres, starts the control plane on it and compares row counts, partitions and policies. CI runs it on every push. Run it yourself after changing your backup procedure; to rehearse with your own data, restore a real dump into a spare database the same way and start a control plane against it.
 
@@ -19,7 +19,7 @@ Postgres is the one stateful part: everything else can be rebuilt or run several
 What the control plane does when the database fails or fails over:
 
 - Requests that need the database fail, `/readyz` answers `503` with the reason, and `/healthz` keeps answering `200`: the process stays up and is not restarted by a liveness check.
-- Agents keep running checks and hold their results and evidence in their spool, delivering them when the control plane is back, so an outage leaves no gap in the data.
+- Agents get their work from the control plane, so while the control plane or its database is down no new checks start. What an agent already ran stays in its spool and is delivered when the control plane is back, so results of runs that were under way are not lost. The runs that would have started during the outage are a gap in the data. Agents that keep their own schedule while offline are not built yet.
 - The replica that led (it holds a Postgres advisory lock) loses the lock with its connection; when the database answers again a replica takes it, within a few seconds, and scheduling resumes. Nobody has to restart anything.
 - Connections are opened again on demand, so the same address working again is all the control plane needs. [`deploy/failover-test.sh`](../deploy/failover-test.sh) stops and restarts a real Postgres under a running control plane and checks all of this; CI runs it.
 
@@ -28,6 +28,22 @@ Rules for whatever sits between the control plane and Postgres:
 - **Session pooling only.** The control plane uses session state (`SET ROLE` and settings for team isolation, an advisory lock for leadership). PgBouncer in transaction or statement mode breaks both; use session mode, or connect directly.
 - **Writes go to the primary.** A read replica address will refuse the control plane's writes.
 - Connection limit: each replica uses up to 20 connections (the leader holds one of them for its lock).
+
+## Running as a least-privileged role
+
+By default the control plane connects as the role that owns the schema. That role can drop tables, read every team's rows (an owner is exempt from row-level security) and run any command, so a flaw that let SQL through would have full reach. For a stricter setup give the control plane a role that owns nothing, and keep the owner for migrations only:
+
+```sql
+-- once, as the schema owner. The group roles come from the migrations, so the first start (with DATABASE_ADMIN_URL set) runs them and then stops with a message until these grants exist
+CREATE ROLE vantageprobe_rt LOGIN PASSWORD '...';
+GRANT vantageprobe_system TO vantageprobe_rt;
+GRANT vantageprobe_app TO vantageprobe_rt WITH INHERIT FALSE, SET TRUE;
+GRANT CONNECT ON DATABASE synthetics TO vantageprobe_rt;
+```
+
+Then set `DATABASE_URL` to the new role and `DATABASE_ADMIN_URL` to the owner (see [Configuration](configuration.md)). At start the control plane runs the migrations over the admin connection, closes it, and does everything else as `vantageprobe_rt`. That role can read and write data, and cannot create or drop tables, change the schema or touch other roles. It sees all teams' rows only in the places that need to (the scheduler, sign-in, public status pages) through the `system_access` policy; a signed-in request still switches to `vantageprobe_app` with its team set, as before. The two things the control plane used to do to the schema while running, creating and dropping time partitions, are functions that run with the owner's rights and accept only the partitions retention manages.
+
+Notes: grant `vantageprobe_app` with `INHERIT FALSE`, or team isolation would apply to the scheduler too and hide everything from it. A restore into a new Postgres loses roles, so run `deploy/restore.sh` (it recreates both group roles) and create the login role again. The test suite can run this way: `TEST_RUNTIME_ROLE=vp_rt node test/shards.mjs 3`.
 
 ## Retention and storage
 
@@ -53,7 +69,7 @@ Set `HTTPS_PROXY` (and `NO_PROXY`) in `.env` and the agents send their http/api 
 
 - **`GET /healthz`** is liveness: the process answers. **`GET /readyz`** is readiness: it answers `200` only when the database responds and the evidence store passes a write, read and delete check, and `503` with the reason otherwise. Point a load balancer or orchestrator health check at `/readyz`. The body also says which version is running and whether this replica is the leader (informational: only one replica is).
 - **`GET /metrics`** (with `METRICS_TOKEN`) includes the control plane's own numbers next to the checks': `vantageprobe_leader`, `vantageprobe_jobs_oldest_pending_seconds` (how long the oldest job has waited for an agent), `vantageprobe_evidence_store_up`, `vantageprobe_http_requests_total` by status class, `vantageprobe_http_rate_limited_total`, request duration sum and count, and, with OpenTelemetry export on, `vantageprobe_otlp_pending`, `_sent_total`, `_failures_total` and `_dropped_total`.
-- **[`deploy/prometheus-alerts.yml`](../deploy/prometheus-alerts.yml)** is a ready rule set for Prometheus: replica down, no leader, several leaders, jobs backlog, agent offline, evidence store down, server errors, rate limiting and OpenTelemetry export failing. Scrape every replica with job name `vantageprobe`.
+- **[`deploy/prometheus-alerts.yml`](../deploy/prometheus-alerts.yml)** is a ready rule set for Prometheus: replica down, no leader, several leaders, jobs backlog, agent offline, alert notices given up on or piling up, evidence store down, server errors, rate limiting and OpenTelemetry export failing. Scrape every replica with job name `vantageprobe`.
 
 ## Rate limits
 

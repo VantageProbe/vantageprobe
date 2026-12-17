@@ -3,6 +3,7 @@ import type { Db } from './db';
 import { evidenceFor } from './evidence';
 import type { OtlpExporter } from './otlp';
 import { VERSION } from './metrics';
+import { skippedPartitionDrops } from './partitions';
 
 /**
  * The control plane's own health: readiness for a load balancer or orchestrator, and numbers about
@@ -14,6 +15,10 @@ import { VERSION } from './metrics';
 export interface Runtime {
   leader?: () => boolean;
   otlp?: OtlpExporter;
+  /** 1 while this replica's job NOTIFY listener is connected. */
+  wakeLive?: () => boolean;
+  /** 1 while this replica's page-change NOTIFY listener is connected. */
+  changesLive?: () => boolean;
 }
 export const runtime: Runtime = {};
 
@@ -62,6 +67,8 @@ export async function readiness(
   rls: boolean;
   database: { ok: boolean; error?: string };
   evidence: { ok: boolean; error?: string };
+  /** NOTIFY listeners: reported for operators; a lost listener falls back to polling and does not fail ready. */
+  listeners: { jobs: boolean; changes: boolean };
 }> {
   let database: { ok: boolean; error?: string };
   try {
@@ -80,6 +87,10 @@ export async function readiness(
     rls: db.rls,
     database,
     evidence,
+    listeners: {
+      jobs: runtime.wakeLive?.() ?? false,
+      changes: runtime.changesLive?.() ?? false,
+    },
   };
 }
 
@@ -90,6 +101,21 @@ export async function selfMetrics(db: Db, cfg: Config): Promise<string> {
   g('vantageprobe_leader', '1 if this replica runs the scheduler and retention.', 'gauge', [
     `vantageprobe_leader ${runtime.leader?.() ? 1 : 0}`,
   ]);
+  g(
+    'vantageprobe_notify_listener_up',
+    '1 if this replica is listening for Postgres NOTIFY on the channel (jobs = agent wake-ups, changes = live UI updates).',
+    'gauge',
+    [
+      `vantageprobe_notify_listener_up{channel="jobs"} ${runtime.wakeLive?.() ? 1 : 0}`,
+      `vantageprobe_notify_listener_up{channel="changes"} ${runtime.changesLive?.() ? 1 : 0}`,
+    ],
+  );
+  g(
+    'vantageprobe_partition_drops_skipped_total',
+    'Partition drops deferred because a lock could not be had within lock_timeout (retried next retention pass).',
+    'counter',
+    [`vantageprobe_partition_drops_skipped_total ${skippedPartitionDrops()}`],
+  );
   const oldest = (
     await db.query(
       `SELECT COALESCE(extract(epoch FROM now() - min(scheduled_for)), 0) AS s FROM jobs WHERE status = 'pending'`,

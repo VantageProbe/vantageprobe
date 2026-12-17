@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,9 +201,11 @@ func newAgent() (*Agent, error) {
 		batchIn:    make(chan pendingResult),
 		ch:         newAgentChannel(),
 	}
-	if err := os.MkdirAll(a.spoolDir, 0o755); err != nil {
+	// The spool holds results before the control plane has scrubbed them (and, on a laptop, other people can log in): only this user may read it.
+	if err := os.MkdirAll(a.spoolDir, 0o700); err != nil {
 		return a, err
 	}
+	_ = os.Chmod(a.spoolDir, 0o700) // a folder made by an older version was 0755
 	if err := spoolWritable(a.spoolDir); err != nil {
 		// Most often a volume made when the image still ran as root. The agent runs anyway: only results that cannot be
 		// sent at once are lost, and the container's health check fails until the folder is fixed.
@@ -334,14 +337,24 @@ func (a *Agent) Run(ctx context.Context) {
 		a.ch.tests = func() { a.refreshTests(ctx) }
 		go a.channelLoop(ctx)
 	}
+	a.releaseAll(ctx)
 	backoff := time.Second
 	for ctx.Err() == nil {
 		var job Job
 		// While every browser slot is taken the control plane keeps browser tests queued for us, and we look again sooner
 		// so the next one starts as soon as the slot is free.
 		path := "/api/v1/agent/jobs/next?wait=25"
-		if len(a.browserSem) >= cap(a.browserSem) {
+		browserFull := len(a.browserSem) >= cap(a.browserSem)
+		otherFull := len(a.otherSem) >= cap(a.otherSem)
+		switch {
+		case browserFull && otherFull:
+			// Nothing could start, and a job leased now would only wait with its lease running: wait for a slot instead.
+			sleepCtx(ctx, 500*time.Millisecond)
+			continue
+		case browserFull:
 			path = "/api/v1/agent/jobs/next?wait=3&browser=0"
+		case otherFull:
+			path = "/api/v1/agent/jobs/next?wait=3&only=browser"
 		}
 		code, err := a.call(ctx, a.poll, "GET", path, nil, &job)
 		switch {
@@ -473,6 +486,7 @@ func (a *Agent) execute(ctx context.Context, j Job) {
 		// happened. The control plane re-queues a leased job that is never answered, so another run
 		// takes its place.
 		log.Printf("job %d %s %s interrupted by shutdown; not reported", j.JobID, j.Check.Type, j.Check.Slug)
+		a.release(j.JobID)
 		return
 	}
 	log.Printf("job %d %s %s -> %s (%dms)", j.JobID, j.Check.Type, j.Check.Slug, res.Status, res.DurationMs)
@@ -505,8 +519,8 @@ func (a *Agent) tryDeliver(ctx context.Context, res Result, artifact string) boo
 		code, err := a.call(ctx, a.api, "POST", "/api/v1/agent/results", res, nil)
 		switch {
 		case err == nil && code >= 200 && code < 300:
-			if artifact != "" {
-				a.uploadArtifacts(ctx, res.JobID, artifact)
+			if artifact != "" && !a.uploadArtifacts(ctx, res.JobID, artifact) {
+				a.keepEvidence(res.JobID, artifact)
 			}
 			return true
 		case err == nil && (code == http.StatusConflict || code == http.StatusGone || code == http.StatusNotFound):
@@ -521,11 +535,11 @@ func (a *Agent) tryDeliver(ctx context.Context, res Result, artifact string) boo
 	return false
 }
 
-func (a *Agent) uploadArtifacts(ctx context.Context, jobID int64, path string) {
+func (a *Agent) uploadArtifacts(ctx context.Context, jobID int64, path string) bool {
 	if time.Now().Unix() >= a.noDirectUntil.Load() {
 		err := a.uploadDirect(ctx, jobID, path)
 		if err == nil {
-			return
+			return true
 		}
 		if errors.Is(err, errNoDirect) {
 			a.noDirectUntil.Store(time.Now().Add(10 * time.Minute).Unix()) // it takes the archive; ask again later in case that changed
@@ -533,13 +547,13 @@ func (a *Agent) uploadArtifacts(ctx context.Context, jobID int64, path string) {
 			log.Printf("job %d: direct evidence upload failed (%v); sending through the control plane", jobID, err)
 		}
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 	}
 	for i := 0; i < 3; i++ {
 		f, err := os.Open(path)
 		if err != nil {
-			return
+			return true // the file is gone; nothing to retry
 		}
 		req, _ := http.NewRequestWithContext(ctx, "POST",
 			fmt.Sprintf("%s/api/v1/agent/results/%d/artifacts", a.controlURL, jobID), f)
@@ -551,14 +565,99 @@ func (a *Agent) uploadArtifacts(ctx context.Context, jobID int64, path string) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode < 300 {
-				return
+				return true
 			}
 		}
 		if !sleepCtx(ctx, time.Duration(i+1)*2*time.Second) {
+			return false
+		}
+	}
+	log.Printf("job %d: artifact upload failed; keeping the evidence to retry", jobID)
+	return false
+}
+
+// keepEvidence moves an archive whose upload failed into the spool, named for its job, so
+// drainEvidence can try again. The result itself was already delivered.
+func (a *Agent) keepEvidence(jobID int64, artifact string) {
+	if !makeRoomForEvidence(a.spoolDir, artifact, evidenceSpoolMax()) {
+		log.Printf("job %d: evidence is larger than the spool allows; dropping it", jobID)
+		return
+	}
+	dst := filepath.Join(a.spoolDir, fmt.Sprintf("%d-%d.evidence", jobID, time.Now().UnixNano()))
+	_ = os.Chmod(artifact, 0o600)
+	if err := os.Rename(artifact, dst); err != nil {
+		log.Printf("job %d: could not keep evidence: %v", jobID, err)
+	}
+}
+
+// evidenceSpoolMax is how many bytes of kept evidence the spool holds (SPOOL_EVIDENCE_MAX_MB, default 256).
+func evidenceSpoolMax() int64 {
+	mb, err := strconv.ParseInt(getenv("SPOOL_EVIDENCE_MAX_MB", "256"), 10, 64)
+	if err != nil || mb < 1 {
+		mb = 256
+	}
+	return mb << 20
+}
+
+// makeRoomForEvidence removes the oldest kept archives until incoming fits within max, and says whether it can.
+func makeRoomForEvidence(dir, incoming string, max int64) bool {
+	in, err := os.Stat(incoming)
+	if err != nil {
+		return false
+	}
+	if in.Size() > max {
+		os.Remove(incoming)
+		return false
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.evidence"))
+	type kept struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var all []kept
+	total := in.Size()
+	for _, f := range files {
+		if st, err := os.Stat(f); err == nil {
+			all = append(all, kept{f, st.Size(), st.ModTime()})
+			total += st.Size()
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].mod.Before(all[j].mod) })
+	for _, k := range all {
+		if total <= max {
+			break
+		}
+		if os.Remove(k.path) == nil {
+			total -= k.size
+			log.Printf("evidence spool is full: dropped the oldest kept archive %s", filepath.Base(k.path))
+		}
+	}
+	return total <= max
+}
+
+// drainEvidence retries kept archives. One that is still refused after a day is dropped, so a
+// permanently rejected upload cannot fill the disk.
+func (a *Agent) drainEvidence(ctx context.Context) {
+	files, _ := filepath.Glob(filepath.Join(a.spoolDir, "*.evidence"))
+	for _, f := range files {
+		var jobID int64
+		if _, err := fmt.Sscanf(filepath.Base(f), "%d-", &jobID); err != nil {
+			os.Remove(f)
+			continue
+		}
+		if a.uploadArtifacts(ctx, jobID, f) {
+			os.Remove(f)
+			continue
+		}
+		if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
+			log.Printf("job %d: evidence still not accepted after a day; dropping it", jobID)
+			os.Remove(f)
+		}
+		if ctx.Err() != nil {
 			return
 		}
 	}
-	log.Printf("job %d: artifact upload failed; dropping artifacts", jobID)
 }
 
 // ---- disk spool -------------------------------------------------------------
@@ -566,11 +665,12 @@ func (a *Agent) uploadArtifacts(ctx context.Context, jobID int64, path string) {
 func (a *Agent) spool(res Result, artifact string) {
 	base := filepath.Join(a.spoolDir, fmt.Sprintf("%d-%d", res.JobID, time.Now().UnixNano()))
 	b, _ := json.Marshal(res)
-	if err := os.WriteFile(base+".json", b, 0o644); err != nil {
+	if err := os.WriteFile(base+".json", b, 0o600); err != nil {
 		log.Printf("spool write failed: %v", err)
 		return
 	}
 	if artifact != "" {
+		_ = os.Chmod(artifact, 0o600)
 		if err := os.Rename(artifact, base+".tar.gz"); err != nil {
 			log.Printf("spool artifact move failed: %v", err)
 		}
@@ -581,6 +681,7 @@ func (a *Agent) spool(res Result, artifact string) {
 func (a *Agent) drainSpoolLoop(ctx context.Context) {
 	for sleepCtx(ctx, 20*time.Second) {
 		a.drainSpool(ctx)
+		a.drainEvidence(ctx)
 	}
 }
 
@@ -765,6 +866,9 @@ func (a *Agent) runAttempt(ctx context.Context, j Job) runOutput {
 	if err := refuseLoopback(ctx, j.Check, realNetProbe()); err != nil {
 		return failed(err)
 	}
+	if err := refuseDenied(ctx, j.Check, realNetProbe()); err != nil {
+		return failed(err)
+	}
 	finishPath := startNetworkPath(j.Check) // measured while the check runs
 	ctx, reached := withRemote(ctx)
 	switch j.Check.Type {
@@ -866,4 +970,27 @@ func (a *Agent) runWithRetries(ctx context.Context, j Job) (runOutput, int) {
 		}
 	}
 	return out, used
+}
+
+// release tells the control plane this agent will not answer a job it holds, so the check is scheduled again now rather than when the
+// lease runs out. It is a courtesy: on any failure the lease expiry does the same later. It does not use the stopping context.
+func (a *Agent) release(jobID int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := a.call(ctx, a.api, "POST", "/api/v1/agent/jobs/"+itoa(jobID)+"/release", struct{}{}, nil); err != nil {
+		log.Printf("job %d: could not give the job back: %v", jobID, err)
+	}
+}
+
+// releaseAll tells the control plane this agent has just started, so it holds no jobs: anything still leased to it is from a process that
+// died, and its checks can run again now instead of when each lease runs out. A failure is ignored; the leases expire on their own.
+func (a *Agent) releaseAll(ctx context.Context) {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var r struct {
+		Released int `json:"released"`
+	}
+	if code, err := a.call(cctx, a.api, "POST", "/api/v1/agent/jobs/release-all", struct{}{}, &r); err == nil && code == http.StatusOK && r.Released > 0 {
+		log.Printf("gave back %d job(s) a previous run of this agent left leased", r.Released)
+	}
 }

@@ -1,18 +1,25 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { Db } from './db';
 import { sha256 } from './auth';
 
 export const SESSION_DAYS = 7;
 
-export function hashPassword(pw: string): string {
-  const salt = randomBytes(16);
-  return `scrypt$${salt.toString('hex')}$${scryptSync(pw, salt, 32).toString('hex')}`;
+/** scrypt on the thread pool: a sign-in must not hold up every other request while it computes. */
+function derive(pw: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) =>
+    scrypt(pw, salt, 32, (err, key) => (err ? reject(err) : resolve(key))),
+  );
 }
 
-export function verifyPassword(pw: string, stored: string): boolean {
+export async function hashPassword(pw: string): Promise<string> {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('hex')}$${(await derive(pw, salt)).toString('hex')}`;
+}
+
+export async function verifyPassword(pw: string, stored: string): Promise<boolean> {
   const [kind, salt, hash] = stored.split('$');
   if (kind !== 'scrypt' || !salt || !hash) return false;
-  const a = scryptSync(pw, Buffer.from(salt, 'hex'), 32),
+  const a = await derive(pw, Buffer.from(salt, 'hex')),
     b = Buffer.from(hash, 'hex');
   return a.length === b.length && timingSafeEqual(a, b);
 }
@@ -71,7 +78,7 @@ export async function loginWithPassword(
   const u = rows[0];
   // Verify against something even when the user is unknown so timing does not reveal which names
   // exist.
-  const ok = verifyPassword(password, u?.password_hash ?? 'scrypt$00$00');
+  const ok = await verifyPassword(password, u?.password_hash ?? 'scrypt$00$00');
   if (!u || !ok || u.disabled) return null;
   await db.query('UPDATE users SET last_login = now() WHERE id = $1', [u.id]);
   return principalForUser(db, u);

@@ -1,0 +1,1 @@
+Every full-page editor (alert rules, alert channels, boards, roles, browser defaults, recording) ends the same way as the check form: one footer pinned to the bottom with the on/off switch, Delete, Cancel and Save.

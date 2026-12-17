@@ -1,0 +1,1 @@
+Slack and Teams alert text now escapes markup that comes from the monitored target (`<!channel>`, disguised links). Slack templates can use the new `slack` escaping mode internally; values you write yourself are unchanged.

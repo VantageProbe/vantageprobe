@@ -1,0 +1,1 @@
+Browser checks can be held to a mobile connection (fast 4G, slow 4G or slow 3G) through the new *Network speed* browser setting. HTTP checks can chart the share of answers in each status class (2xx, 3xx, 4xx, 5xx) over time, and the HTTP run card rates the time to the first byte as good, needs improvement or poor.

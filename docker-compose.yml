@@ -59,6 +59,8 @@ services:
     environment:
       # The address is built from the password file when DATABASE_URL is not set (docker-entrypoint.sh). Set DATABASE_URL to use your own database.
       DATABASE_URL: ${DATABASE_URL:-}
+      # Optional: an owner connection used only to run migrations, so DATABASE_URL can be a login role that owns nothing (docs/operations.md).
+      DATABASE_ADMIN_URL: ${DATABASE_ADMIN_URL:-}
       DATABASE_PASSWORD_FILE: /secrets/postgres-password
       BOOTSTRAP_AGENT_TOKEN_FILE: /bootstrap/agent-token
       APP_NAME: ${APP_NAME:-VantageProbe}

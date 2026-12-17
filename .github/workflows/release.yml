@@ -17,6 +17,8 @@ permissions:
   id-token: write   # keyless signing: the signature names this workflow and tag
 
 env:
+  # The public half of the update signing key (a repository variable; not secret). Built into the endpoint agent, which then only installs updates whose SHA256SUMS carries a matching SHA256SUMS.ed25519.
+  UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
   REGISTRY: ghcr.io
   # OWNER is set in each job that publishes, lower-cased: registry addresses must be lower case and the owner may not be.
   PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -116,7 +118,7 @@ jobs:
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             os="${target%/*}"; arch="${target#*/}"; ext=""; [ "$os" = windows ] && ext=".exe"
             stage="$(mktemp -d)"
-            ( cd agent && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$stage/vantageprobe-agent$ext" . )
+            ( cd agent && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=$v -X main.updateKey=${UPDATE_PUBLIC_KEY}" -o "$stage/vantageprobe-agent$ext" . )
             cp LICENSE "$stage/"
             if [ "$os" = windows ]; then ( cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/vantageprobe-agent_${os}_${arch}.zip" "vantageprobe-agent$ext" LICENSE )
             else ( cd "$stage" && tar -czf "$GITHUB_WORKSPACE/dist/vantageprobe-agent_${os}_${arch}.tar.gz" vantageprobe-agent LICENSE ); fi
@@ -241,7 +243,7 @@ jobs:
         run: |
           set -eu
           v="${RELEASE_VERSION#v}"
-          ( cd agent && for a in amd64 arm64; do CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$RUNNER_TEMP/agent-$a" .; done )
+          ( cd agent && for a in amd64 arm64; do CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -trimpath -ldflags="-s -w -X main.version=$v -X main.updateKey=${UPDATE_PUBLIC_KEY}" -o "$RUNNER_TEMP/agent-$a" .; done )
           root="$RUNNER_TEMP/root"; mkdir -p "$root/usr/local/bin" dist
           lipo -create "$RUNNER_TEMP/agent-amd64" "$RUNNER_TEMP/agent-arm64" -output "$root/usr/local/bin/vantageprobe-agent"
           if [ -n "${APPLE_APP_IDENTITY:-}" ] && [ -n "${APPLE_APP_CERT_P12:-}" ]; then
@@ -278,7 +280,7 @@ jobs:
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.0
           mkdir -p dist
           for arch in amd64 arm64; do
-            ( cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$RUNNER_TEMP/agent-$arch" . )
+            ( cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$v -X main.updateKey=${UPDATE_PUBLIC_KEY}" -o "$RUNNER_TEMP/agent-$arch" . )
             for fmt in deb rpm; do
               ( cd deploy/endpoint/packaging && VERSION="$v" ARCH="$arch" BIN="$RUNNER_TEMP/agent-$arch" LICENSE_FILE="$GITHUB_WORKSPACE/LICENSE" "$(go env GOPATH)/bin/nfpm" package -p "$fmt" -f nfpm.yaml -t "$GITHUB_WORKSPACE/dist/" )
             done
@@ -311,7 +313,7 @@ jobs:
           dotnet tool install --global wix --version 4.0.5
           foreach ($arch in 'amd64', 'arm64') {
             $env:GOOS = 'windows'; $env:GOARCH = $arch; $env:CGO_ENABLED = '0'
-            Push-Location agent; go build -trimpath -ldflags="-s -w -X main.version=$v" -o "..\build\vantageprobe-agent-$arch.exe" .; Pop-Location
+            Push-Location agent; go build -trimpath -ldflags="-s -w -X main.version=$v -X main.updateKey=$env:UPDATE_PUBLIC_KEY" -o "..\build\vantageprobe-agent-$arch.exe" .; Pop-Location
           }
           if ($env:WINDOWS_SIGNING_PFX) {
             [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\sign.pfx", [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
@@ -331,7 +333,8 @@ jobs:
   release:
     name: Publish release
     needs: [images, binaries, macos-pkg, linux-packages, windows-msi, chart, benchmark]
-    # the Windows installer is allowed to fail without stopping the release (its job says why)
+    # the Windows and macOS installers are allowed to fail without stopping the release: the Windows one for the reason its job gives, the macOS one
+    # because GitHub sometimes has no macOS machine to give (the job is then cancelled after waiting); the release notes say which is missing
     if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     steps:
@@ -339,6 +342,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: dist, path: dist }
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with: { name: macos-pkg, path: dist }
       - uses: actions/download-artifact@v4
         with: { name: linux-packages, path: dist }
@@ -354,7 +358,21 @@ jobs:
       - uses: sigstore/cosign-installer@v3.7.0
       - name: Sign the checksums (one signature covers every file listed in them)
         run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - name: Sign the checksums with the update key (agents with a built-in key refuse an update without this)
+        env: { UPDATE_SIGNING_KEY: '${{ secrets.UPDATE_SIGNING_KEY }}' }
+        run: |
+          if [ -n "$UPDATE_SIGNING_KEY" ]; then
+            printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update-key.pem"
+            openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/update-key.pem" -in dist/SHA256SUMS | base64 -w0 > dist/SHA256SUMS.ed25519
+            rm -f "$RUNNER_TEMP/update-key.pem"
+          else
+            echo "::notice::UPDATE_SIGNING_KEY is not set: SHA256SUMS.ed25519 is not published, and agents built with a key will not self-update"
+          fi
       - name: Create the release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          missing=""
+          ls dist/*.pkg >/dev/null 2>&1 || missing="$missing- The macOS installer package (.pkg) is not in this release: its build did not run. The macOS binaries are.\n"
+          ls dist/*.msi >/dev/null 2>&1 || missing="$missing- The Windows installer (.msi) is not in this release: its build failed. The Windows binaries are.\n"
+          if [ -n "$missing" ]; then printf '## Not in this release\n\n%b' "$missing" > notes-missing.md; set -- --notes-file notes-missing.md; else set --; fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "$@"

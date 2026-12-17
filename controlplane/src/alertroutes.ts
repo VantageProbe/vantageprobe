@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { outboundFetch } from './destinations';
 import type { FastifyRequest } from 'fastify';
 import { ManageError, saveRule, validateRule } from './manage';
 import { SAMPLE } from './templating';
@@ -98,7 +99,7 @@ export function registerAlertRoutes(k: UiKit): void {
       : undefined;
     if (!ch) return reply.redirect('/alerts');
     const msg = `[TEST] This is a test alert from ${U(req).orgName} sent by ${U(req).name}.`;
-    const r = await deliver(db, cfg, (deps.fetch ?? fetch) as FetchLike, deps.mail, ch, {
+    const r = await deliver(db, cfg, (deps.fetch ?? outboundFetch) as FetchLike, deps.mail, ch, {
       state: 'test',
       rule: 'Test alert',
       check: '',

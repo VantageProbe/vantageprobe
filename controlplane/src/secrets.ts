@@ -27,14 +27,34 @@ export const previousKeys = (cfg: Config): Buffer[] =>
     .filter((x) => /^[0-9a-fA-F]{64}$/.test(x))
     .map((x) => Buffer.from(x, 'hex'));
 
+/**
+ * What a team secret's ciphertext is bound to. Name alone would let someone with write access to the
+ * database copy one team's ciphertext onto another team's secret of the same name and have it read as
+ * theirs; the team's id closes that. Secrets saved before this bound only the name: they still read
+ * (`legacy`) and are re-encrypted at every start-up; SECRETS_LEGACY_READ=off then refuses the old form.
+ */
+export const secretAad = (orgId: string, name: string): string => `${orgId}:${name}`;
+
 function decryptWithAny(
   keys: Buffer[],
+  orgId: string,
   name: string,
   stored: string,
-): { plain: string; keyIndex: number } {
+  allowLegacy = true,
+): { plain: string; keyIndex: number; legacy: boolean } {
   for (let i = 0; i < keys.length; i++) {
     try {
-      return { plain: decryptSecret(keys[i], name, stored), keyIndex: i };
+      return {
+        plain: decryptSecret(keys[i], secretAad(orgId, name), stored),
+        keyIndex: i,
+        legacy: false,
+      };
+    } catch {
+      /* try the old binding, then the next key */
+    }
+    if (!allowLegacy) continue;
+    try {
+      return { plain: decryptSecret(keys[i], name, stored), keyIndex: i, legacy: true };
     } catch {
       /* try the next key */
     }
@@ -56,11 +76,11 @@ export async function rotateSecrets(
     await db.query('SELECT org_id, name, ciphertext FROM secrets WHERE ciphertext IS NOT NULL')
   ).rows) {
     try {
-      const { plain, keyIndex } = decryptWithAny(keys, r.name, r.ciphertext);
-      if (keyIndex === 0) continue;
+      const { plain, keyIndex, legacy } = decryptWithAny(keys, r.org_id, r.name, r.ciphertext);
+      if (keyIndex === 0 && !legacy) continue;
       await db.query(
         'UPDATE secrets SET ciphertext = $3 WHERE org_id = $1 AND name = $2 AND ciphertext = $4',
-        [r.org_id, r.name, encryptSecret(key, r.name, plain), r.ciphertext],
+        [r.org_id, r.name, encryptSecret(key, secretAad(r.org_id, r.name), plain), r.ciphertext],
       );
       rotated++;
     } catch {
@@ -165,7 +185,10 @@ export async function loadSecretValues(
     const keys = [key, ...previousKeys(cfg)];
     for (const r of rows) {
       try {
-        values.set(r.name, decryptWithAny(keys, r.name, r.ciphertext).plain);
+        values.set(
+          r.name,
+          decryptWithAny(keys, orgId, r.name, r.ciphertext, cfg.secretsLegacyRead).plain,
+        );
       } catch {
         /* wrong key: counts as missing */
       }
@@ -224,8 +247,17 @@ export function scrubValues<T>(body: T, values: Iterable<string>): T {
   if (!vs.length) return body;
   let s = JSON.stringify(body);
   for (const v of vs) {
-    for (const form of new Set([v, JSON.stringify(v).slice(1, -1), encodeURIComponent(v)]))
-      s = s.split(form).join('***');
+    const b = Buffer.from(v, 'utf8');
+    const b64 = b.toString('base64');
+    const forms = new Set([
+      v,
+      JSON.stringify(v).slice(1, -1),
+      encodeURIComponent(v),
+      b64,
+      b64.replace(/=+$/, ''),
+      b.toString('base64url'),
+    ]);
+    for (const form of forms) s = s.split(form).join('***');
   }
   return JSON.parse(s) as T;
 }
@@ -233,8 +265,8 @@ export function scrubValues<T>(body: T, values: Iterable<string>): T {
 export async function listSecrets(db: Db, orgId: string) {
   const { rows } = await db.query(
     `SELECT s.name, s.provider, s.reference, s.created_by, s.updated_by, s.updated_at,
-            (SELECT count(*)::int FROM checks c WHERE c.org_id = s.org_id AND (c.config::text ILIKE '%secret.' || s.name || '%' OR c.target ILIKE '%secret.' || s.name || '%'
-              OR (c.config->>'secrets') ILIKE '%' || s.name || '%')) AS used_by
+            (SELECT count(*)::int FROM checks c WHERE c.org_id = s.org_id AND (c.config::text ~* ('secret\\.' || s.name || '($|[^A-Za-z0-9_])') OR c.target ~* ('secret\\.' || s.name || '($|[^A-Za-z0-9_])')
+              OR (c.config->>'secrets') ~* ('(^|[^A-Za-z0-9_])' || s.name || '($|[^A-Za-z0-9_])'))) AS used_by
      FROM secrets s WHERE s.org_id = $1 ORDER BY s.name`,
     [orgId],
   );
@@ -275,7 +307,7 @@ export async function putSecret(
   await db.query(
     `INSERT INTO secrets (org_id, name, ciphertext, created_by, updated_by) VALUES ($1,$2,$3,$4,$4)
      ON CONFLICT (org_id, name) DO UPDATE SET ciphertext = $3, provider = NULL, reference = NULL, updated_by = $4, updated_at = now()`,
-    [orgId, name, encryptSecret(key, name, value), actor],
+    [orgId, name, encryptSecret(key, secretAad(orgId, name), value), actor],
   );
 }
 

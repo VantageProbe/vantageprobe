@@ -1,0 +1,1 @@
+The performance chart tells runs apart: a lane under the plot marks every run green or red, a failed run is a red cross at what it measured and a stretch of failures is tinted, the run being looked at is ringed with a flag (red when it failed), and the tooltip says passed or failed. Picking a run on the chart now marks it (it did not before), and so does opening a check on a run.

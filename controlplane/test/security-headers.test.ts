@@ -52,12 +52,9 @@ describe('security headers', () => {
       assert.doesNotMatch(String(res.headers['content-security-policy']), /allow-same-origin/, f);
       assert.equal(res.headers['x-content-type-options'], 'nosniff', f);
     }
+    // a report the agent wrote is only shown through the server's own viewer (reportviewer.test.ts); anything else under html/ is plain evidence
     const report = await get(`/artifacts/${uid}/html/index.html`);
     assert.equal(report.statusCode, 200);
-    assert.equal(
-      report.headers['content-security-policy'],
-      undefined,
-      'the report needs its own folder, which a sandbox forbids',
-    );
+    assert.match(String(report.headers['content-security-policy']), /^sandbox\b/);
   });
 });

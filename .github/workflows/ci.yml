@@ -42,6 +42,9 @@ jobs:
           cache: npm
           cache-dependency-path: controlplane/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - name: Playwright, for the report viewer the control plane serves (the report and trace tests read its files)
+        working-directory: tests
+        run: npm ci --no-audit --no-fund --ignore-scripts
       - name: Formatting
         run: npm run format:check
       - name: Lint

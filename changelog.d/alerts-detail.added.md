@@ -1,0 +1,1 @@
+Alerts: every firing alert has a page (reading against the limit, who was told, next reminder and escalation, latest runs, timeline), acknowledging takes a note, rules can be edited and duplicated, tell several channels, apply to a tag or a kind of check, start from templates, and be changed in bulk.

@@ -1,0 +1,1 @@
+The control plane can run as a database role that owns nothing: set DATABASE_ADMIN_URL to the owner (used for migrations only) and DATABASE_URL to the new role. Creating and dropping partitions became owner-rights functions, and every row-level-security table has a system_access policy for the runtime role. Existing installs are unaffected. See docs/operations.md.

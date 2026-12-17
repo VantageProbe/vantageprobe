@@ -1,12 +1,12 @@
 # Build context is the repository root (this image needs agent/ and tests/).
-FROM golang:1.26 AS build
+FROM golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
 WORKDIR /src
 ARG VERSION=dev
 COPY agent/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION#v}" -o /agent .
 
 # Keep this tag equal to @playwright/test in tests/package.json.
-FROM mcr.microsoft.com/playwright:v1.65.1-noble
+FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
 RUN apt-get update && apt-get install -y --no-install-recommends mtr-tiny iputils-ping git curl ca-certificates libnss3-tools libcap2-bin \
  && rm -rf /var/lib/apt/lists/*
 LABEL org.opencontainers.image.source="https://github.com/VantageProbe/vantageprobe" org.opencontainers.image.licenses="Apache-2.0"

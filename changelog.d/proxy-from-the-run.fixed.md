@@ -1,0 +1,1 @@
+A run's network section no longer contradicts its timings: the proxy it reports is the one the run's requests really went through, not a guess from the first address, so a redirect that led through the proxy (or away from it) is shown as it happened, with each redirect hop marked as direct or through the proxy.

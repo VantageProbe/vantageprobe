@@ -1,0 +1,1 @@
+Try steps in a live browser from the no-code editor: Run this step, Run from here, and an outline of a step's target on the real page with a count of what each of its targets finds (several is flagged). Steps can be grouped and each group is timed on the run, and every no-code run lists which target found each step's element (a fallback is flagged).

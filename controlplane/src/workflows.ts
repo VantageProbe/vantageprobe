@@ -3,7 +3,7 @@ import type { Db } from './db';
 import type { Config } from './config';
 import type { Mailer } from './mailer';
 import { deliver, type AlertEvent, type Channel } from './notify';
-import { checkDestination } from './destinations';
+import { checkDestination, outboundFetch } from './destinations';
 import { ask, redact } from './ai';
 import { loadSecretValues, secretRefs, unavailableSecrets } from './secrets';
 import { render, SAMPLE, TemplateError, type Fields } from './templating';
@@ -339,7 +339,7 @@ async function request(
       out: {},
       result: { status: 'error', detail, error: dest.reason ?? 'that destination is not allowed' },
     };
-  const f = deps.fetch ?? (fetch as unknown as WfFetch);
+  const f = deps.fetch ?? (outboundFetch as unknown as WfFetch);
   const tries = 1 + Math.min(LIMITS.retries, Math.max(0, Number(c.retries ?? 1)));
   let last = '';
   for (let i = 0; i < tries; i++) {
@@ -534,7 +534,14 @@ async function step(
       fields: { ...fields, message },
     };
     const ch: Channel = { ...(rows[0] as Omit<Channel, 'org_id'>), org_id: run.org_id };
-    const r = await deliver(deps.db, deps.cfg, (deps.fetch ?? fetch) as never, deps.mail, ch, ev);
+    const r = await deliver(
+      deps.db,
+      deps.cfg,
+      (deps.fetch ?? outboundFetch) as never,
+      deps.mail,
+      ch,
+      ev,
+    );
     return done(r.delivered ? 'ok' : 'error', {
       status: r.delivered ? 'ok' : 'error',
       detail: { message },

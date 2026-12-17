@@ -1,3 +1,4 @@
+import { outboundFetch } from './destinations';
 import { RateLimiter, limited } from './ratelimit';
 import { parseUsage } from './agentusage';
 import { randomBytes } from 'node:crypto';
@@ -290,7 +291,7 @@ export async function evaluateFleet(
       const res = await deliver(
         db,
         deps.cfg,
-        (deps.fetch ?? fetch) as FetchLike,
+        (deps.fetch ?? outboundFetch) as FetchLike,
         deps.mail,
         { kind: t.kind as ChannelKind, url: t.url, sign_secret: t.sign_secret, org_id: t.ch_org },
         {

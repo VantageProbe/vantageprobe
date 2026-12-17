@@ -1,0 +1,1 @@
+Only peers on a private network (or the ones in the new \`TRUSTED_PROXIES\`) are believed when they send \`X-Forwarded-For\`, so a client on the internet can no longer pick the address that rate limits and the audit log record.

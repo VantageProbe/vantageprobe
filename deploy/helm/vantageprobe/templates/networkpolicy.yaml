@@ -1,0 +1,47 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- if and .Values.controlplane.enabled .Values.postgresql.enabled }}
+# The bundled database accepts connections from the control plane pods and nothing else in the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "vantageprobe.fullname" . }}-postgresql
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" . "component" "postgresql") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "vantageprobe.selectorLabels" (dict "root" . "component" "postgresql") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "vantageprobe.selectorLabels" (dict "root" . "component" "controlplane") | nindent 14 }}
+      ports:
+        - { port: 5432, protocol: TCP }
+{{- end }}
+{{- if and .Values.controlplane.enabled .Values.networkPolicy.blockMetadata }}
+---
+# The control plane makes outbound requests on behalf of its users (webhooks, status page subscribers, checks run from it). Whatever the
+# application-level guard misses, the cluster network refuses the cloud metadata address, where node credentials live.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "vantageprobe.fullname" . }}-controlplane-egress
+  labels:
+    {{- include "vantageprobe.labels" (dict "root" . "component" "controlplane") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "vantageprobe.selectorLabels" (dict "root" . "component" "controlplane") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: [fd00:ec2::254/128, fe80::/10]
+{{- end }}
+{{- end }}

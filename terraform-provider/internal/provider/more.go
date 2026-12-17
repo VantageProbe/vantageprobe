@@ -185,7 +185,7 @@ func (r *alertRuleResource) Metadata(_ context.Context, req resource.MetadataReq
 }
 func (r *alertRuleResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "When to alert. kind is consecutive_failures, duration_over_ms, dest_loss_over_pct, duration_anomaly, proxy_loss_over_pct, proxy_latency_over_ms, proxy_jitter_over_ms, jitter_over_ms, api_completion_below, api_time_over_ms, path_mtu_below, hop_count_over or ntp_offset_over_ms.",
+		Description: "When to alert. kind is consecutive_failures, duration_over_ms, dest_loss_over_pct, duration_anomaly, no_data, proxy_loss_over_pct, proxy_latency_over_ms, proxy_jitter_over_ms, jitter_over_ms, api_completion_below, api_time_over_ms, path_mtu_below, hop_count_over or ntp_offset_over_ms.",
 		Attributes: map[string]schema.Attribute{
 			"id":                     idAttr,
 			"name":                   schema.StringAttribute{Required: true},

@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ADMIN, addCheckVia, makeApp, type TestCtx } from './helpers';
+import { ADMIN, addCheckVia, asOwner, makeApp, type TestCtx } from './helpers';
 import { sha256 } from '../src/auth';
 import { currentStates, dailyAvailability, slaReport, windowAvailability } from '../src/sla';
 import { sloStatus, type Slo } from '../src/slo';
@@ -212,7 +212,7 @@ describe('availability means the same thing on every page', () => {
         .status,
       'failed',
     );
-    await ctx.db.query(sql);
+    await asOwner(sql);
     const row = (await ctx.db.query(`SELECT status FROM run_latest WHERE check_id = $1`, [id]))
       .rows[0];
     assert.equal(row.status, 'passed');

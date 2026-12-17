@@ -178,6 +178,7 @@ export const ALERTS_ENDPOINTS: Endpoint[] = [
         'duration_over_ms',
         'dest_loss_over_pct',
         'duration_anomaly',
+        'no_data',
         'proxy_loss_over_pct',
         'proxy_latency_over_ms',
         'proxy_jitter_over_ms',

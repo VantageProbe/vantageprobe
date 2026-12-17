@@ -41,13 +41,17 @@ const SUB = /^\/(subscribe|feed\.atom|logo|confirm\/[^/]+|unsubscribe\/[^/]+)$/;
 const PASS = /^\/(assets\/|favicon|healthz|readyz|site\.webmanifest|apple-touch-icon)/;
 
 /** The URL to route a request to: unchanged unless its host is a status page's own domain. */
-export function rewriteUrl(req: {
-  url?: string;
-  headers: Record<string, string | string[] | undefined>;
-}): string {
+export function rewriteUrl(
+  req: {
+    url?: string;
+    headers: Record<string, string | string[] | undefined>;
+  },
+  /** True when the request came from a proxy this server believes: only then is X-Forwarded-Host read. Anyone can send that header. */
+  believeForwarded = false,
+): string {
   const url = req.url ?? '/';
   if (!hosts.size) return url;
-  const fwd = req.headers['x-forwarded-host'];
+  const fwd = believeForwarded ? req.headers['x-forwarded-host'] : undefined;
   const raw = String((Array.isArray(fwd) ? fwd[0] : fwd) ?? req.headers.host ?? '')
     .split(',')[0]
     .trim()

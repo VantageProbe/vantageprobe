@@ -6,6 +6,10 @@ import { hasInitialPassword } from './firstrun';
 import { allOrgs, loginWithPassword, principalForSession, type Principal } from './users';
 import { asSystem } from './db';
 import { BUILTIN, normalize } from './permissions';
+import { RateLimiter, limited } from './ratelimit';
+
+/** Password sign-ins over HTTP Basic, per client address: each one costs a scrypt run, so a flood of wrong ones must not be free. */
+const basicSignIns = new RateLimiter(60);
 
 export type Role = string; // the slug of one of the team's roles: 'admin', 'viewer' or a role the team made
 /** The signed-in person as the pages see them: their role is the role in the active org. */
@@ -73,8 +77,11 @@ export function cookieHeader(
   name: string,
   value: string,
   maxAgeSecs?: number,
+  overHttps = false,
 ): string {
-  const secure = cfg.publicUrl.startsWith('https://') ? '; Secure' : '';
+  // Secure when the server is configured for https, and also when this very request came in over https (behind a proxy this trusts), so a
+  // missing PUBLIC_URL does not leave the session cookie able to travel in the clear.
+  const secure = overHttps || cfg.publicUrl.startsWith('https://') ? '; Secure' : '';
   return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax${secure}${maxAgeSecs === undefined ? '' : `; Max-Age=${maxAgeSecs}`}`;
 }
 
@@ -150,7 +157,10 @@ export async function authenticateUi(
         safeEqual(p, cfg.viewerPassword)
       )
         who = { name: u, userId: null, superadmin: false, orgs: await allOrgs(db, 'viewer') };
-      else who = await loginWithPassword(db, u, p);
+      else {
+        if (limited(basicSignIns, `basic:${req.ip}`, reply)) return null;
+        who = await loginWithPassword(db, u, p);
+      }
       // A password alone is not enough for someone with two-factor sign-in: scripts use API tokens.
       if (
         who &&

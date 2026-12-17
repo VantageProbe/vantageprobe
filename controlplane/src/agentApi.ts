@@ -1,3 +1,4 @@
+import { outboundFetch } from './destinations';
 import { jobConfig, teamBrowserSettings } from './browsersettings';
 import { freeName, nameFromHost, renameAgent } from './agentnames';
 import { RateLimiter, limited } from './ratelimit';
@@ -9,6 +10,7 @@ import { parseHealth } from './agenthealth';
 import { peersFor, readEcho } from './a2a';
 import { evaluateAlerts, type FetchLike } from './alerts';
 import { evaluateSlos } from './slo';
+import { claim as claimEvaluation, evaluateRun } from './pendingeval';
 import { MAX_SHOT_BYTES, compareRunShots, visualError, type VisualRun } from './visualrun';
 import { S3Error } from './s3';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -261,8 +263,13 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
         const deadline = Date.now() + wait * 1000;
         // an agent that is running a browser test says so (browser=0): it is handed no second one until the first ends
         const browserFree = (req.query as { browser?: string }).browser !== '0';
+        // an agent whose other slots are all taken asks for browser tests only (only=browser), so nothing else is leased to wait with its lease running
+        const browserOnly = (req.query as { only?: string }).only === 'browser';
         await db.query('UPDATE agents SET last_seen = now() WHERE id = $1', [agent.id]);
+        const gone = () => req.raw.destroyed || req.socket.destroyed;
         for (;;) {
+          // An agent that hung up while this request waited is not handed a job: nobody would read it, and it would sit leased until it expired.
+          if (gone()) return reply.code(204).send();
           // Subscribe before looking, so a job queued between the look and the wait wakes this
           // request instead of being missed.
           const sub = deps.wake?.live ? deps.wake.subscribe(agent.id) : undefined;
@@ -274,10 +281,19 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
               sub?.cancel();
               return reply.send({ record: rec });
             }
-            ({ rows } = await db.query(Q.lease, [agent.id, browserFree]));
+            ({ rows } = await db.query(Q.lease, [agent.id, browserFree, browserOnly]));
           } catch (e) {
             sub?.cancel();
             throw e;
+          }
+          if (rows[0] && gone()) {
+            // hung up between asking and being handed a job: give it back at once instead of letting the lease run out
+            sub?.cancel();
+            await db.query(
+              `UPDATE jobs SET status = 'expired', finished_at = now() WHERE id = $1 AND agent_id = $2 AND status = 'leased'`,
+              [rows[0].job_id, agent.id],
+            );
+            return reply.code(204).send();
           }
           if (rows[0]) {
             sub?.cancel();
@@ -401,6 +417,29 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
           .send({ cancelled: r.rows[0]?.cancelled === true });
       });
 
+      // An agent that is stopping gives back the job it was running and will not report, so the check is scheduled again at once instead of
+      // after the lease runs out. Only the agent that holds the lease can do it; an answered or unknown job is left as it is.
+      // An agent that has just started holds no jobs: whatever the control plane still shows as leased to it belongs to a process that is gone
+      // (a crash, a killed container). Freeing those lets its checks run again now instead of when each lease runs out.
+      api.post('/jobs/release-all', async (req) => {
+        const r = await db.query(
+          `UPDATE jobs SET status = 'expired', finished_at = now() WHERE agent_id = $1 AND status = 'leased'`,
+          [req.agent!.id],
+        );
+        return { released: r.rowCount ?? 0 };
+      });
+
+      api.post('/jobs/:jobId/release', async (req, reply) => {
+        const agent = req.agent!;
+        const id = Number((req.params as { jobId: string }).jobId);
+        if (!Number.isInteger(id)) return reply.code(400).send({ error: 'bad job id' });
+        const r = await db.query(
+          `UPDATE jobs SET status = 'expired', finished_at = now() WHERE id = $1 AND agent_id = $2 AND status = 'leased' RETURNING id`,
+          [id, agent.id],
+        );
+        return { released: (r.rowCount ?? 0) > 0 };
+      });
+
       api.post('/results', { bodyLimit: 10 * 1024 * 1024 }, async (req, reply) => {
         const agent = req.agent!;
         if (!agent.enabled) return reply.code(403).send({ error: 'agent is disabled' });
@@ -444,6 +483,17 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
         return reply.send({ results: out });
       });
 
+      /**
+       * The pictures of a run have been compared. The alert rules and SLOs for a passed result of a check that compares pictures were held
+       * for this moment (see pendingeval.ts): a changed picture fails the run and they run on the failure, otherwise on the pass.
+       */
+      const settleEvaluation = async (uid: string, visual: VisualRun | null) => {
+        const waiting = await claimEvaluation(db, uid);
+        if (visual?.failRun) await failForVisualChange(uid, visual);
+        else if (waiting)
+          await evaluateRun({ db, cfg, fetch: deps.fetch, mail: deps.mail }, waiting);
+      };
+
       /** A picture that changed fails the run that took it (the result was already accepted as passed), and the alert rules look at the run again. */
       const failForVisualChange = async (uid: string, visual: VisualRun) => {
         const done = await db.query(
@@ -470,7 +520,13 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
           console.error('alert evaluation failed:', (e as Error).message);
         }
         try {
-          await evaluateSlos(db, cfg, r.check_id, (deps.fetch ?? fetch) as FetchLike, deps.mail);
+          await evaluateSlos(
+            db,
+            cfg,
+            r.check_id,
+            (deps.fetch ?? outboundFetch) as FetchLike,
+            deps.mail,
+          );
         } catch (e) {
           console.error('slo evaluation failed:', (e as Error).message);
         }
@@ -507,7 +563,7 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
             hasReport ? `${uid}/html/index.html` : null,
             uid,
           ]);
-          if (visual?.failRun) await failForVisualChange(uid, visual);
+          await settleEvaluation(uid, visual);
           return reply.send({
             ok: true,
             report: hasReport,
@@ -605,7 +661,7 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
             hasReport ? `${uid}/html/index.html` : null,
             uid,
           ]);
-          if (visual?.failRun) await failForVisualChange(uid, visual);
+          await settleEvaluation(uid, visual);
           return reply.send({
             ok: true,
             report: hasReport,

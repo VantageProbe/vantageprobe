@@ -429,4 +429,110 @@ describe('Run now is an on-demand test', () => {
       404,
     );
   });
+  it('lets a stopping agent give back the job it holds, and only that one', async () => {
+    await clear();
+    await ctx.db.query(
+      `INSERT INTO jobs (check_id, agent_id, manual) SELECT c.id, a.id, false FROM checks c, agents a`,
+    );
+    const job = await agentJob();
+    const release = (id: unknown) =>
+      ctx.app.inject({
+        method: 'POST',
+        url: `/api/v1/agent/jobs/${id}/release`,
+        headers: AGENT_AUTH,
+      });
+    const state = async () =>
+      (await ctx.db.query('SELECT status FROM jobs WHERE id = $1', [job.job_id])).rows[0].status;
+    assert.equal(await state(), 'leased');
+    assert.equal((await release(job.job_id)).json().released, true);
+    assert.equal(await state(), 'expired', 'the pair is free for the next schedule tick');
+    assert.equal(
+      (await release(job.job_id)).json().released,
+      false,
+      'a second call changes nothing',
+    );
+    assert.equal((await release('nope')).statusCode, 400);
+    await clear();
+  });
+  it('hands an agent that only has room for browser tests nothing else, except tests a person is waiting for', async () => {
+    await clear();
+    await ctx.db.query(
+      `INSERT INTO jobs (check_id, agent_id, manual) SELECT c.id, a.id, false FROM checks c, agents a`,
+    );
+    const next = (q: string) =>
+      ctx.app.inject({
+        method: 'GET',
+        url: `/api/v1/agent/jobs/next?wait=0${q}`,
+        headers: AGENT_AUTH,
+      });
+    assert.equal((await next('&only=browser')).statusCode, 204, 'an http job stays queued');
+    await clear();
+    const [run] = (await post(`/checks/${checkId}/run-now`)).json().runs as Array<{
+      job_id: number;
+    }>;
+    const got = await next('&only=browser');
+    assert.equal(got.statusCode, 200, 'a test a person started is still handed over');
+    assert.equal(got.json().job_id, run.job_id);
+    await clear();
+    await ctx.db.query(
+      `INSERT INTO jobs (check_id, agent_id, manual) SELECT c.id, a.id, false FROM checks c, agents a`,
+    );
+    assert.equal((await next('')).statusCode, 200, 'without the flag it is handed over as before');
+    await clear();
+  });
+  it('frees what a previous run of the agent left leased when the agent starts again', async () => {
+    await clear();
+    await ctx.db.query(
+      `INSERT INTO jobs (check_id, agent_id, manual) SELECT c.id, a.id, false FROM checks c, agents a`,
+    );
+    const job = await agentJob();
+    const r = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/agent/jobs/release-all',
+      headers: AGENT_AUTH,
+    });
+    assert.equal(r.json().released, 1);
+    assert.equal(
+      (await ctx.db.query('SELECT status FROM jobs WHERE id = $1', [job.job_id])).rows[0].status,
+      'expired',
+    );
+    await clear();
+  });
+});
+
+describe('an agent that hung up while waiting for work', () => {
+  let ctx: TestCtx;
+  before(async () => {
+    ctx = await makeApp({}, (async () => ({ ok: true, status: 200 })) as never);
+    await addCheckVia(ctx, { name: 'Gone', slug: 'gone', target: 'https://gone.example.com' });
+    await ctx.db.query(`UPDATE agents SET last_seen = now()`);
+  });
+  after(async () => {
+    await ctx.close();
+  });
+
+  it('is not handed a job that is queued after it left', async () => {
+    const http = await import('node:http');
+    await ctx.app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (ctx.app.server.address() as { port: number }).port;
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: '/api/v1/agent/jobs/next?wait=20',
+      headers: AGENT_AUTH,
+    });
+    req.on('error', () => {});
+    req.end();
+    await new Promise((r) => setTimeout(r, 400)); // the request is now waiting for work
+    req.destroy(); // the agent's connection drops (a proxy's idle timeout, a restart)
+    await new Promise((r) => setTimeout(r, 300));
+    await ctx.db.query(
+      `INSERT INTO jobs (check_id, agent_id, manual) SELECT c.id, a.id, false FROM checks c, agents a WHERE NOT a.system`,
+    );
+    await new Promise((r) => setTimeout(r, 1500)); // long enough for the waiting request to look again
+    const leased = (
+      await ctx.db.query(`SELECT count(*)::int AS n FROM jobs WHERE status = 'leased'`)
+    ).rows[0].n;
+    assert.equal(leased, 0);
+  });
 });

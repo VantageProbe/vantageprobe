@@ -1,0 +1,1 @@
+**Migrations fail fast on lock waits without leaking into the pool.** Each migration transaction sets `SET LOCAL lock_timeout = '5s'` so contested DDL during a rolling upgrade fails quickly instead of stalling writers, and the timeout ends with that transaction. A pooled connection after `migrate()` still shows the default `lock_timeout`.

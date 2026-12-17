@@ -169,6 +169,18 @@ export async function metricsText(db: Db, orgId: string | null): Promise<string>
     );
   family('vantageprobe_jobs_pending', 'Runs waiting for an agent to pick them up.', 'gauge');
   for (const r of pending.rows) out.push(line('vantageprobe_jobs_pending', { team: r.team }, r.n));
+  // Notices waiting to be delivered or given up on: a rising "dead" count means a channel is broken.
+  family(
+    'vantageprobe_alert_outbox',
+    'Alert notices by state: pending (waiting or being retried) and dead (given up after 7 tries), from the last 14 days.',
+    'gauge',
+  );
+  const outbox = await db.query(
+    `SELECT og.slug AS team, o.status, count(*)::int AS n FROM alert_outbox o JOIN orgs og ON og.id = o.org_id
+      WHERE o.status IN ('pending', 'dead') GROUP BY og.slug, o.status`,
+  );
+  for (const r of outbox.rows)
+    out.push(line('vantageprobe_alert_outbox', { team: r.team, status: r.status }, r.n));
   // Storage, from the last hourly retention pass: alert on these to hear about a full disk or a quota early.
   const usage = await db.query(
     `SELECT og.slug AS team, u.evidence_bytes::float8 AS bytes, og.evidence_quota_gb AS quota

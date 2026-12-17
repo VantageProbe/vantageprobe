@@ -97,11 +97,13 @@ export function ruleCondition(
       ? `fails ${plural(r.consecutive, 'time')} in a row`
       : r.kind === 'duration_over_ms'
         ? `takes over ${msText(r.threshold)} for ${runs}`
-        : r.kind === 'duration_anomaly'
-          ? `is slower than usual (sensitivity ${Number(r.threshold)}) for ${runs}`
-          : r.kind === 'dest_loss_over_pct'
-            ? `loses over ${r.threshold}% of packets to the destination for ${runs}`
-            : `has ${TEXT[r.kind]?.replace('{t} ms', msText(r.threshold)).replace('{t}', String(r.threshold)) ?? r.kind} for ${runs}`;
+        : r.kind === 'no_data'
+          ? 'has no agent reporting for it'
+          : r.kind === 'duration_anomaly'
+            ? `is slower than usual (sensitivity ${Number(r.threshold)}) for ${runs}`
+            : r.kind === 'dest_loss_over_pct'
+              ? `loses over ${r.threshold}% of packets to the destination for ${runs}`
+              : `has ${TEXT[r.kind]?.replace('{t} ms', msText(r.threshold)).replace('{t}', String(r.threshold)) ?? r.kind} for ${runs}`;
   return (r.min_agents ? `seen by at least ${plural(r.min_agents, 'location')}: ` : '') + body;
 }
 
@@ -293,6 +295,7 @@ const channelsOf = (r: AlertRuleView) => {
 function ruleLimit(f: Pick<FiringRule, 'kind' | 'threshold'>): string {
   if (f.kind === 'consecutive_failures') return 'a failed run';
   if (f.kind === 'duration_anomaly') return 'slower than usual';
+  if (f.kind === 'no_data') return 'any result at all';
   const t = Number(f.threshold);
   const below = f.kind === 'api_completion_below' || f.kind === 'path_mtu_below';
   if (/_ms$/.test(f.kind)) return `${below ? 'below' : 'limit'} ${msText(t)}`;
@@ -703,6 +706,11 @@ export const CONDITIONS: {
         hint: 'Sensitivity 2 (touchy) to 10 (only big jumps); 4 is a good start',
       },
       { kind: 'dest_loss_over_pct', label: 'Destination packet loss over (%)' },
+      {
+        kind: 'no_data',
+        label: 'No data (no agent is reporting for it)',
+        hint: 'No number needed. Nothing is running, which is not the same as the check failing',
+      },
     ],
   },
   {

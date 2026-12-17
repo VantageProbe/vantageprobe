@@ -1,0 +1,1 @@
+Run now has **Options**: run the test on any of the team's agents, assigned to the check or not, and give this run its own time limit (also `agents` and `timeout_seconds` on `POST /api/v1/org/checks/{id}/run`).

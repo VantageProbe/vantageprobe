@@ -1,0 +1,1 @@
+Routers on private addresses in a path are named too: the agent looks up their reverse DNS name with its own resolver, since only a machine inside the network can, and a slow or silent resolver never holds a result back.

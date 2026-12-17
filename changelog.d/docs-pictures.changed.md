@@ -1,0 +1,1 @@
+Every picture in the README and the documentation is retaken from the current interface, and most documentation pages now show the screen they describe. `deploy/docs-screenshots.mjs` sets up everything it needs on a demo instance and retakes them all.

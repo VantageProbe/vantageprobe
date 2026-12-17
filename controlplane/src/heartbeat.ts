@@ -1,3 +1,4 @@
+import { outboundFetch } from './destinations';
 import { randomBytes, createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { asSystem } from './db';
@@ -38,7 +39,7 @@ export async function systemAgent(db: Db, orgId: string): Promise<{ id: string; 
   return r.rows[0];
 }
 
-interface Hb {
+export interface Hb {
   id: string;
   org_id: string;
   slug: string;
@@ -49,12 +50,13 @@ interface Hb {
   hb_started_at: Date | null;
 }
 
-async function record(
+export async function record(
   deps: Deps,
   c: Hb,
   status: 'passed' | 'failed',
   error: string | null,
   durationMs: number | null,
+  suite = 'heartbeat',
 ): Promise<string> {
   const { db } = deps;
   const sys = await systemAgent(db, c.org_id);
@@ -62,7 +64,7 @@ async function record(
   const inMaintenance = !!(await activeWindow(db, c.id, sys.id));
   await db.query(
     `INSERT INTO runs (uid, run_id, ts, check_id, agent_uuid, agent_id, agent_site, test_id, test_name, suite, target, project, status, raw_status, error, duration_ms, maintenance, extra)
-     VALUES ($1,$1,now(),$2,$3,'heartbeat','',$4,$5,'heartbeat','','heartbeat',$6,$6,$7,$8,$9,$10)`,
+     VALUES ($1,$1,now(),$2,$3,'heartbeat','',$4,$5,$11,'','heartbeat',$6,$6,$7,$8,$9,$10)`,
     [
       uid,
       c.id,
@@ -74,6 +76,7 @@ async function record(
       durationMs,
       inMaintenance,
       JSON.stringify({ data: { heartbeat: true } }),
+      suite,
     ],
   );
   try {
@@ -88,7 +91,7 @@ async function record(
     console.error('alert evaluation failed:', (e as Error).message);
   }
   try {
-    await evaluateSlos(db, deps.cfg, c.id, (deps.fetch ?? fetch) as FetchLike, deps.mail);
+    await evaluateSlos(db, deps.cfg, c.id, (deps.fetch ?? outboundFetch) as FetchLike, deps.mail);
   } catch (e) {
     console.error('slo evaluation failed:', (e as Error).message);
   }

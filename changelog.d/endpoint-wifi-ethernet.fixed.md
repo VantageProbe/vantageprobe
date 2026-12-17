@@ -1,0 +1,1 @@
+A Windows laptop on Wi-Fi under a VPN no longer shows Ethernet with Wi-Fi at 0. The connection type comes from what the driver reports (and, where PowerShell is blocked, from the system's route table and `netsh`), never from which adapter name sorts first.

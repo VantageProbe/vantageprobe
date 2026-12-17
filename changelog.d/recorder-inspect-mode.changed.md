@@ -1,0 +1,1 @@
+The recorder's Inspect is now a mode beside Record, Hover and Add a check: point at the page to outline an element, click it to see its role, name, text, state and the ways a step would find it, with buttons to check it or hover over it. The panel sits beside the picture instead of covering it.

@@ -120,6 +120,21 @@ describe('row-level security', () => {
     );
     for (const t of withOrg)
       if (!exempt.has(t)) assert.ok(withPolicy.has(t), `table ${t} needs a team_isolation policy`);
+    // The runtime login role (docs/operations.md) sees rows only through system_access, so a table with row-level security and no such
+    // policy would silently be empty for it. Partitions are checked too: a new one is made by vantageprobe_ensure_partition.
+    const rlsTables = (
+      await ctx.db.query(
+        `SELECT relname AS t FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p') AND relrowsecurity`,
+      )
+    ).rows.map((r) => r.t as string);
+    const system = new Set(
+      (
+        await ctx.db.query(
+          `SELECT tablename AS t FROM pg_policies WHERE policyname = 'system_access'`,
+        )
+      ).rows.map((r) => r.t as string),
+    );
+    for (const t of rlsTables) assert.ok(system.has(t), `table ${t} needs a system_access policy`);
   });
 
   it('shows a scoped session only its own team, for reads, updates, deletes and inserts', async () => {

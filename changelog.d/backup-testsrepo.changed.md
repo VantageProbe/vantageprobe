@@ -1,0 +1,1 @@
+**Backups include the tests repo.** `deploy/backup.sh` now archives the tests-repo volume alongside the database dump and evidence. The three archives share a stamp but are taken one after another, not at one point in time — restore a matching set together.

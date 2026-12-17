@@ -263,9 +263,12 @@ export function registerRum(app: FastifyInstance, deps: Deps): void {
       );
     } catch (e) {
       console.error('real-user write failed:', (e as Error).message);
+      // keep the batch for the next flush (a database blip should not cost the views), within the queue's bound
+      queue.unshift(...rows.slice(0, Math.max(0, MAX_QUEUE - queue.length)));
     }
+    let errs: unknown[][] = [];
     try {
-      const errs = errQueue.splice(0, errQueue.length);
+      errs = errQueue.splice(0, errQueue.length);
       if (errs.length)
         await bulkInsert(
           db,
@@ -276,6 +279,7 @@ export function registerRum(app: FastifyInstance, deps: Deps): void {
         );
     } catch (e) {
       console.error('real-user error write failed:', (e as Error).message);
+      errQueue.unshift(...errs.slice(0, Math.max(0, MAX_QUEUE - errQueue.length)));
     } finally {
       flushing = false;
     }
@@ -284,8 +288,12 @@ export function registerRum(app: FastifyInstance, deps: Deps): void {
     void flush();
   }, 1000);
   timer.unref();
+  // The distinct pages a site may report are counted per day, so a site whose pages change over time is not stuck on "(other)" forever
+  const pageReset = setInterval(() => pages.clear(), 86400_000);
+  pageReset.unref();
   app.addHook('onClose', async () => {
     clearInterval(timer);
+    clearInterval(pageReset);
     await flush();
   });
 

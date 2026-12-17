@@ -1,0 +1,1 @@
+API checks have a step builder instead of JSON (with presets and a JSON view), every run shows each step with its request, response, headers, checks and timing, and the check reports completion (share of steps passed) and transaction time.

@@ -52,7 +52,7 @@ export async function ensureInitialAdmin(
     `INSERT INTO users (username, password_hash, superadmin, initial_password)
      SELECT $1, $2, true, true WHERE NOT EXISTS (SELECT 1 FROM users)
      ON CONFLICT (username) DO NOTHING RETURNING id`,
-    [cfg.adminUser, hashPassword(password)],
+    [cfg.adminUser, await hashPassword(password)],
   );
   if (!r.rowCount) return null;
   const file = initialPasswordFile(dir);

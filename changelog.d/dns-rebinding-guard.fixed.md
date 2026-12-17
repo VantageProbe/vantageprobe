@@ -1,0 +1,1 @@
+Alert, workflow, subscriber and model requests now connect to the address that was just checked, so a name that answers differently at connection time (DNS rebinding) can no longer send the request to a blocked address.

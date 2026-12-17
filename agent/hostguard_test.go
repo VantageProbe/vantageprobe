@@ -67,3 +67,28 @@ func TestRefuseLoopbackNamesTheFix(t *testing.T) {
 		t.Error("a real address is fine")
 	}
 }
+
+func TestDeniedDestinations(t *testing.T) {
+	ctx := context.Background()
+	none := guardProbe(nil, false, nil)
+	for _, target := range []string{"http://169.254.169.254/latest/meta-data/", "169.254.170.2:80", "[fe80::1]:80"} {
+		if refuseDenied(ctx, Check{Type: "http", Target: target}, none) == nil {
+			t.Errorf("%s should be refused by default", target)
+		}
+	}
+	if refuseDenied(ctx, Check{Type: "http", Target: "https://203.0.113.9/"}, none) != nil {
+		t.Error("an ordinary address is allowed")
+	}
+	if refuseDenied(ctx, Check{Type: "browser", Target: "http://169.254.169.254/"}, none) != nil {
+		t.Error("types with no host target are not looked at")
+	}
+	if refuseDenied(ctx, Check{Type: "http", Target: "http://169.254.169.254/"}, guardProbe(map[string]string{"AGENT_ALLOW_LINK_LOCAL": "true"}, false, nil)) != nil {
+		t.Error("the allow setting turns the default off")
+	}
+	custom := guardProbe(map[string]string{"AGENT_DENY_TARGETS": "10.0.0.0/8, 192.0.2.7 ,junk"}, false, nil)
+	for target, bad := range map[string]bool{"http://10.4.5.6/": true, "192.0.2.7:443": true, "192.0.2.8:443": false, "172.16.0.1": false} {
+		if got := refuseDenied(ctx, Check{Type: "tcp", Target: target}, custom) != nil; got != bad {
+			t.Errorf("%s: refused=%v want %v", target, got, bad)
+		}
+	}
+}

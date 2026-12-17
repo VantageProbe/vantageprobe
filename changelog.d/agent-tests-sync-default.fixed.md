@@ -1,0 +1,1 @@
+A new agent now fetches the deployed tests on its own. The command the Agents page shows did not set `TESTS_SYNC`, so a new agent never synced and browser checks failed with "spec not found". Sync from the control plane is now the default (`TESTS_SYNC=off` turns it off), and the error says what to look for in the agent log.

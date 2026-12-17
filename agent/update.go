@@ -4,9 +4,12 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -32,8 +35,28 @@ import (
 // the new one. Any failure leaves the running binary exactly as it was.
 //
 //	UPDATE_BASE           where LATEST, SHA256SUMS and the archives are (default: the latest GitHub release); point it at your own mirror
+//	UPDATE_PUBLIC_KEY     base64 Ed25519 key that must have signed SHA256SUMS (SHA256SUMS.ed25519); builds from a release carry theirs
 //	UPDATE_INTERVAL_HOURS how often to look (default 6)
 const defaultUpdateBase = "https://github.com/VantageProbe/vantageprobe/releases/latest/download"
+
+// updateKey is the release signing public key (base64 Ed25519), set at build time with
+// -X main.updateKey=... or at run time with UPDATE_PUBLIC_KEY. When there is one, SHA256SUMS must
+// come with a valid SHA256SUMS.ed25519 signature: a checksum file alone only proves the download
+// matches what the same server says, so whoever controls the mirror controls the update.
+var updateKey = ""
+
+// verifySums checks the detached signature (base64) over the checksum file.
+func verifySums(key string, sums, sig []byte) error {
+	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(key))
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return fmt.Errorf("the update signing key is not a base64 Ed25519 public key")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), sums, raw) {
+		return fmt.Errorf("SHA256SUMS is not signed by the update key: refusing to install")
+	}
+	return nil
+}
 
 type updater struct {
 	base    string
@@ -137,14 +160,29 @@ func (u *updater) check(ctx context.Context) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("reading SHA256SUMS: %w", err)
 	}
+	sumsRaw, err := io.ReadAll(sr)
+	sr.Close()
+	if err != nil {
+		return "", false, fmt.Errorf("reading SHA256SUMS: %w", err)
+	}
+	if key := getenv("UPDATE_PUBLIC_KEY", updateKey); key != "" {
+		gr, err := u.fetch(ctx, "SHA256SUMS.ed25519", 4096)
+		if err != nil {
+			return "", false, fmt.Errorf("reading SHA256SUMS.ed25519: %w", err)
+		}
+		sig, _ := io.ReadAll(gr)
+		gr.Close()
+		if err := verifySums(key, sumsRaw, sig); err != nil {
+			return "", false, err
+		}
+	}
 	var want string
-	sc := bufio.NewScanner(sr)
+	sc := bufio.NewScanner(bytes.NewReader(sumsRaw))
 	for sc.Scan() {
 		if f := strings.Fields(sc.Text()); len(f) == 2 && strings.TrimPrefix(f[1], "*") == asset {
 			want = strings.ToLower(f[0])
 		}
 	}
-	sr.Close()
 	if want == "" {
 		return "", false, fmt.Errorf("%s is not listed in SHA256SUMS", asset)
 	}

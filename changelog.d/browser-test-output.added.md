@@ -1,0 +1,1 @@
+Browser runs keep what the test printed (a `console.log` in the spec, Playwright's own messages, the last 32 KB, without terminal colours) and show it as a "Test output" section on the run, open when the run failed.

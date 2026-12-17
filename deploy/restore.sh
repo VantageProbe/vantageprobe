@@ -8,12 +8,12 @@
 #
 # PGEXEC and CPEXEC choose how commands reach Postgres and the control plane (defaults suit docker compose).
 set -eu
-DUMP="${1:?usage: restore.sh <db-dump> [artifacts-tar.gz]}"; ART="${2:-}"
+DUMP="${1:?usage: restore.sh <db-dump> [artifacts-tar.gz] [testsrepo-tar.gz]}"; ART="${2:-}"; TESTS="${3:-}"
 PGEXEC="${PGEXEC:-docker compose exec -T postgres}"
 CPEXEC="${CPEXEC:-docker compose exec -T controlplane}"
 [ -f "$DUMP" ] || { echo "no such file: $DUMP" >&2; exit 1; }
 # shellcheck disable=SC2086
-$PGEXEC psql -U synthetics -d synthetics -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'vantageprobe_app') THEN CREATE ROLE vantageprobe_app NOLOGIN; END IF; END \$\$"
+$PGEXEC psql -U synthetics -d synthetics -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'vantageprobe_app') THEN CREATE ROLE vantageprobe_app NOLOGIN; END IF; IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'vantageprobe_system') THEN CREATE ROLE vantageprobe_system NOLOGIN; END IF; END \$\$"
 # shellcheck disable=SC2086
 $PGEXEC pg_restore -U synthetics -d synthetics --clean --if-exists --no-owner < "$DUMP" 2> "${TMPDIR:-/tmp}/vantageprobe-restore.err" || true
 errors=$(grep -v 'does not exist, skipping' "${TMPDIR:-/tmp}/vantageprobe-restore.err" | grep -c 'error' || true)
@@ -23,4 +23,9 @@ if [ -n "$ART" ]; then
   # shellcheck disable=SC2086
   $CPEXEC tar -C /artifacts -xzf - < "$ART"
 fi
-echo "restored the database${ART:+ and the evidence}. Restart the control plane: docker compose restart controlplane"
+if [ -n "$TESTS" ]; then
+  [ -f "$TESTS" ] || { echo "no such file: $TESTS" >&2; exit 1; }
+  # shellcheck disable=SC2086
+  $CPEXEC tar -C /data -xzf - < "$TESTS"
+fi
+echo "restored the database${ART:+, the evidence}${TESTS:+ and the tests repo}. Restart the control plane: docker compose restart controlplane"

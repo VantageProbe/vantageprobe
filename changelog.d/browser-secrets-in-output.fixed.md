@@ -1,0 +1,1 @@
+A browser test's printed output could keep the value of a team secret the test compared (Playwright prints both sides of a failed assertion); the agent now removes the run's secret values from everything it reports.

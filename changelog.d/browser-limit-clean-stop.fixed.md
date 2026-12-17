@@ -1,0 +1,1 @@
+A browser test that reaches its check's time limit is stopped cleanly instead of killed: it keeps its steps, failure screenshot and trace, says which step it stopped in, and names a request that failed its certificate check (for example a private CA the agent does not trust) instead of failing on time alone.

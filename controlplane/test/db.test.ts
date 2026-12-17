@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Pool } from 'pg';
-import { connect } from '../src/db';
+import { connect, migrate } from '../src/db';
 import { TEST_DB } from './helpers';
 
 describe('database pool', () => {
@@ -24,6 +24,23 @@ describe('database pool', () => {
       console.error = errors;
       await pool.end();
       await admin.end();
+    }
+  });
+
+  it('migrate does not leave lock_timeout on a pooled connection', async () => {
+    // One connection: migrate borrows it, then the SHOW below reuses the same client from the pool.
+    const pool = connect(TEST_DB, 1);
+    try {
+      await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
+      await migrate(pool);
+      const { rows } = await pool.query<{ lock_timeout: string }>('SHOW lock_timeout');
+      assert.equal(
+        rows[0].lock_timeout,
+        '0',
+        'session lock_timeout must stay at the default after migrate',
+      );
+    } finally {
+      await pool.end();
     }
   });
 });

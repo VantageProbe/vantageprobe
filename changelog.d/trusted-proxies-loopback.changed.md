@@ -1,0 +1,1 @@
+`TRUSTED_PROXIES` now defaults to `loopback` only. The HA compose file and the Helm chart name the private ranges explicitly, so existing deployments behind their proxy keep working; anything else behind a proxy needs the setting. The operations guide no longer claims an outage leaves no gap in the data.

@@ -1,0 +1,1 @@
+Long-range response times (the hourly and daily summaries kept after raw runs expire) are now of the runs that passed, like every other time shown, so a check that timed out no longer inflates its history. Summaries written before this keep the old figures.

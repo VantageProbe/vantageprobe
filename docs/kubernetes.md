@@ -31,7 +31,7 @@ agents:
 
 `helm test vantageprobe -n vantageprobe` asks the control plane whether it is ready: the database answers and the evidence store passes a write, read and delete. Then open the web interface with `kubectl port-forward svc/vantageprobe-controlplane 8080:8080 -n vantageprobe`.
 
-The bundled Postgres has no replication and no backups. It is for trying VantageProbe out; for anything you depend on, use a database that is managed or highly available and set `secrets.DATABASE_URL`. The database role must be able to create roles, because the control plane sets up team isolation with one (see [Operations](operations.md#database-availability)).
+The bundled Postgres has no replication and no backups. It is for trying VantageProbe out; for anything you depend on, use a database that is managed or highly available and set `secrets.DATABASE_URL`. The database role must be able to create roles, because the control plane sets up team isolation with one (see [Operations](operations.md#database-availability)). To run the control plane as a role that owns nothing instead, also set `secrets.DATABASE_ADMIN_URL` to the owner (used for migrations only) and follow [Running as a least-privileged role](operations.md#running-as-a-least-privileged-role).
 
 ## Run it for real
 

@@ -1,0 +1,1 @@
+HTTPS checks say whether the site offers HTTP/3 (Alt-Svc), and with *HTTP/3 (QUIC)* set, whether a QUIC server answers on UDP from the agent, with its versions and the round trip, or fail when it does not. It uses QUIC version negotiation, one datagram and no QUIC library.

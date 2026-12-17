@@ -1,0 +1,1 @@
+Base images in the control plane and agent Dockerfiles are pinned by digest (the tag stays for readability), so a rebuild cannot silently pick up a different image. Dependabot proposes the new digests weekly.

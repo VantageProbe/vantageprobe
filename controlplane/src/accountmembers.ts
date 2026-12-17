@@ -55,7 +55,7 @@ export function registerMembers(kit: AccountKit): void {
       id = (
         await db.query(
           'INSERT INTO users (username, password_hash, email) VALUES ($1,$2,$3) RETURNING id',
-          [username, pw ? hashPassword(pw) : NO_PASSWORD, email || null],
+          [username, pw ? await hashPassword(pw) : NO_PASSWORD, email || null],
         )
       ).rows[0].id;
       await db.query('INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,$3)', [
@@ -192,7 +192,10 @@ export function registerMembers(kit: AccountKit): void {
         'err',
         'You can only reset passwords for people who belong to this team alone.',
       );
-    await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [uid, hashPassword(pw)]);
+    await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [
+      uid,
+      await hashPassword(pw),
+    ]);
     await passwordChanged(db, uid);
     await db.query('DELETE FROM sessions WHERE user_id = $1', [uid]);
     return back(reply, 'ok', 'Password changed. They have been signed out.');
@@ -209,13 +212,13 @@ export function registerMembers(kit: AccountKit): void {
       );
     const row = (await db.query('SELECT password_hash FROM users WHERE id = $1', [u.userId]))
       .rows[0];
-    if (!row || !verifyPassword(String(b.current ?? ''), row.password_hash))
+    if (!row || !(await verifyPassword(String(b.current ?? ''), row.password_hash)))
       return back(reply, 'err', 'Current password is wrong.');
     const weak = checkPasswordStrength(String(b.next ?? ''));
     if (weak) return back(reply, 'err', weak);
     await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [
       u.userId,
-      hashPassword(String(b.next)),
+      await hashPassword(String(b.next)),
     ]);
     await passwordChanged(db, u.userId);
     await db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [

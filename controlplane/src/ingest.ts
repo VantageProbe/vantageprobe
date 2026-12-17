@@ -19,8 +19,8 @@ import {
 } from './netpath';
 import { enrichIps, systemDns, type DnsLike } from './ipinfo';
 import { providerFor } from './providers';
-import { evaluateAlerts, type FetchLike } from './alerts';
-import { evaluateSlos } from './slo';
+import type { FetchLike } from './alerts';
+import { evaluateRun, hold as holdEvaluation, waitsForPictures } from './pendingeval';
 import { activeWindow } from './maintenance';
 import { loadSecretValues, scrubValues } from './secrets';
 import { redactResultData } from './redact';
@@ -640,28 +640,16 @@ export async function ingestResult(
       console.error('otlp record failed:', (e as Error).message);
     }
   }
-  try {
-    await evaluateAlerts(
-      db,
-      deps.cfg,
-      {
-        checkId: job.check_id,
-        checkSlug: job.slug,
-        agentId: agent.id,
-        agentName: agent.name,
-        runUid: uid,
-      },
-      deps.fetch,
-      deps.mail,
-    );
-  } catch (e) {
-    console.error('alert evaluation failed:', (e as Error).message);
-  }
-  try {
-    await evaluateSlos(db, deps.cfg, job.check_id, (deps.fetch ?? fetch) as FetchLike, deps.mail);
-  } catch (e) {
-    console.error('slo evaluation failed:', (e as Error).message);
-  }
+  // a passed browser result that is still to be compared with its baseline pictures is not final: a changed picture fails it
+  const work = {
+    uid,
+    check_id: job.check_id,
+    slug: job.slug,
+    agent_uuid: agent.id,
+    agent_id: agent.name,
+  };
+  if (status === 'passed' && waitsForPictures(job)) await holdEvaluation(db, work);
+  else await evaluateRun(deps, work);
   return { uid };
 }
 

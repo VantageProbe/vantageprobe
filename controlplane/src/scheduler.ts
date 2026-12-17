@@ -8,8 +8,16 @@ import { measureAlertTick } from './measurealerts';
 import { resolvePausedChecks } from './alerts';
 import { Q } from './db';
 import type { Config } from './config';
-import { dropOldPartitions, dropOldRunPartitions, ensurePartitions } from './partitions';
+import {
+  dropOldPartitions,
+  dropOldRunPartitions,
+  ensurePartitions,
+  trimOldRunRows,
+} from './partitions';
 import { missTick } from './heartbeat';
+import { silentTick } from './agentsilence';
+import { pendingTick } from './pendingeval';
+import { outboxTick } from './alertoutbox';
 import type { Deps } from './ingest';
 import { workflowTick } from './workflows';
 import { evidenceTick, rollupRetention, rollupTick, sketchBackfillTick } from './storage';
@@ -52,32 +60,94 @@ export async function retentionTick(
   db: Db,
   cfg: Config,
 ): Promise<{ runs: number; artifacts: number }> {
-  await rollupTick(db); // before the raw rows go: the summary of the hours about to be deleted must exist first
-  await sketchBackfillTick(db); // gives hours written before the percentile summary existed theirs, while their runs last
-  await ensurePartitions(db);
+  // Each step stands alone: one that fails is logged and the rest still run, so a single bad table does not stop the hour's cleanup.
+  const failed: string[] = [];
+  const step = async <T>(name: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      failed.push(name);
+      console.error(`retention (${name}):`, (e as Error).message);
+      return fallback;
+    }
+  };
+  // Big tables go in slices, so one hour's cleanup is never a single long delete holding locks and bloating the table.
+  const sliced = (table: string, where: string, params: unknown[]) => async () => {
+    for (;;) {
+      const r = await db.query(
+        `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table} WHERE ${where} LIMIT 10000)`,
+        params,
+      );
+      if ((r.rowCount ?? 0) < 10000) return;
+    }
+  };
+  await step('rollup', () => rollupTick(db), undefined); // before the raw rows go: the summary of the hours about to be deleted must exist first
+  await step('sketch backfill', () => sketchBackfillTick(db), undefined); // gives hours written before the percentile summary existed theirs, while their runs last
+  await step('partitions', () => ensurePartitions(db), undefined);
   const cutoff = new Date(Date.now() - cfg.runRetentionDays * 86400_000);
-  const dropped = await dropOldRunPartitions(db, cutoff); // whole months first: no row-by-row delete
-  const del = await db.query(`DELETE FROM runs WHERE ts < $1`, [cutoff]); // the rest of the cutoff month, and anything in the default partition
-  await db.query(
-    `DELETE FROM jobs WHERE status IN ('done','expired') AND finished_at < now() - make_interval(days => $1)`,
-    [Math.min(cfg.jobRetentionDays, cfg.runRetentionDays)],
+  const dropped = await step('run partitions', () => dropOldRunPartitions(db, cutoff), 0); // whole months first: no row-by-row delete
+  const del = await step('runs', () => trimOldRunRows(db, cutoff), 0); // the rest of the cutoff month, and anything in the default partition
+  await step(
+    'jobs',
+    sliced(
+      'jobs',
+      `status IN ('done','expired') AND finished_at < now() - make_interval(days => $1)`,
+      [Math.min(cfg.jobRetentionDays, cfg.runRetentionDays)],
+    ),
+    undefined,
   );
-  await db.query(`DELETE FROM alert_events WHERE ts < now() - make_interval(days => $1)`, [
-    cfg.runRetentionDays,
-  ]);
-  await db.query('DELETE FROM sessions WHERE expires_at < now()');
+  await step(
+    'alert events',
+    sliced('alert_events', 'ts < now() - make_interval(days => $1)', [cfg.runRetentionDays]),
+    undefined,
+  );
+  await step(
+    'sessions',
+    () => db.query('DELETE FROM sessions WHERE expires_at < now()'),
+    undefined,
+  );
+  await step(
+    'unconfirmed subscribers',
+    () =>
+      db.query(
+        "DELETE FROM status_subscribers WHERE NOT confirmed AND created_at < now() - interval '7 days'",
+      ),
+    undefined,
+  ); // confirmation links nobody opened
   if (cfg.auditRetentionDays > 0)
-    await db.query(
-      `DELETE FROM audit_log WHERE ts < now() - make_interval(days => $1)${cfg.auditStreamUrl ? ' AND id <= coalesce((SELECT last_id FROM audit_stream WHERE id = 1), 0)' : ''}`,
-      [cfg.auditRetentionDays],
+    await step(
+      'audit log',
+      sliced(
+        'audit_log',
+        `ts < now() - make_interval(days => $1)${cfg.auditStreamUrl ? ' AND id <= coalesce((SELECT last_id FROM audit_stream WHERE id = 1), 0)' : ''}`,
+        [cfg.auditRetentionDays],
+      ),
+      undefined,
     ); // the chain then starts at the oldest event kept; with a stream, nothing the receiver does not have yet is deleted
-  await db.query("DELETE FROM job_live WHERE updated_at < now() - interval '1 hour'"); // a live view whose run never reported back
-  await sweepFrames(db); // pictures nobody has updated for ten minutes
-  await db.query('DELETE FROM login_challenges WHERE expires_at < now()');
-  await db.query(
-    `DELETE FROM snapshots WHERE (expires_at IS NOT NULL AND expires_at < now() - interval '30 days') OR (revoked AND created_at < now() - interval '30 days')`,
+  await step(
+    'live views',
+    () => db.query("DELETE FROM job_live WHERE updated_at < now() - interval '1 hour'"),
+    undefined,
+  ); // a live view whose run never reported back
+  await step('frames', () => sweepFrames(db), undefined); // pictures nobody has updated for ten minutes
+  await step(
+    'login challenges',
+    () => db.query('DELETE FROM login_challenges WHERE expires_at < now()'),
+    undefined,
   );
-  await db.query('DELETE FROM login_failures WHERE until < now()');
+  await step(
+    'snapshots',
+    () =>
+      db.query(
+        `DELETE FROM snapshots WHERE (expires_at IS NOT NULL AND expires_at < now() - interval '30 days') OR (revoked AND created_at < now() - interval '30 days')`,
+      ),
+    undefined,
+  );
+  await step(
+    'login failures',
+    () => db.query('DELETE FROM login_failures WHERE until < now()'),
+    undefined,
+  );
   // Real-user and device rows are partitioned by day: whole days past retention are dropped, and only stray rows in the
   // default partition (a device with a wrong clock) are deleted one by one. A day is kept until all of it is past retention.
   const days = (n: number) => new Date(Date.now() - n * 86400_000);
@@ -88,12 +158,20 @@ export async function retentionTick(
     ['endpoint_app_minutes', cfg.endpointRetentionDays],
     ['endpoint_results', Math.max(cfg.endpointRetentionDays, 30)],
   ] as const) {
-    await dropOldPartitions(db, t, days(keep));
-    await db.query(`DELETE FROM ${t}_default WHERE ts < $1`, [days(keep)]);
+    await step(
+      t,
+      async () => {
+        await dropOldPartitions(db, t, days(keep));
+        await db.query(`DELETE FROM ${t}_default WHERE ts < $1`, [days(keep)]);
+      },
+      undefined,
+    );
   }
-  await rollupRetention(db, cfg);
-  const ev = await evidenceTick(db, cfg);
-  return { runs: dropped + (del.rowCount ?? 0), artifacts: ev.removed };
+  await step('rollups', () => rollupRetention(db, cfg), undefined);
+  const ev = await step('evidence', () => evidenceTick(db, cfg), { removed: 0, bytes: 0 });
+  if (failed.length)
+    console.error(`retention: ${failed.length} step(s) failed: ${failed.join(', ')}`);
+  return { runs: dropped + del, artifacts: ev.removed };
 }
 
 /** Starts the background loops. With a leader, they only run while this replica holds the lock (see leader.ts). */
@@ -120,6 +198,21 @@ export async function upgradeTestRuntimes(db: Db, cfg: Config): Promise<string[]
   return done;
 }
 
+/**
+ * Wraps a loop body for a timer. A loop that is still working when its timer fires again is not started a second time: two copies of a slow
+ * sweep (retention, the schedule walk) would only fight over the same rows. Errors are logged, never thrown into the timer.
+ */
+export function loopGuard(on: () => boolean) {
+  const running = new Set<string>();
+  return (name: string, fn: () => Promise<unknown>) => () => {
+    if (!on() || running.has(name)) return;
+    running.add(name);
+    fn()
+      .catch((e) => console.error(`${name}:`, (e as Error).message))
+      .finally(() => running.delete(name));
+  };
+}
+
 export function startLoops(
   db: Db,
   cfg: Config,
@@ -127,9 +220,7 @@ export function startLoops(
   deps?: Deps,
 ): () => void {
   const on = () => !leader || leader.isLeader();
-  const safe = (name: string, fn: () => Promise<unknown>) => () => {
-    if (on()) fn().catch((e) => console.error(`${name}:`, (e as Error).message));
-  };
+  const safe = loopGuard(on);
   const timers = [
     setInterval(
       safe('schedule', () => dueTick(db)),
@@ -156,6 +247,25 @@ export function startLoops(
           setInterval(
             safe('heartbeats', () => missTick(deps)),
             10_000,
+          ),
+          setInterval(
+            safe('pending-evaluations', () => pendingTick(deps)),
+            15_000,
+          ),
+          setInterval(
+            safe('alert-outbox', () =>
+              outboxTick({
+                db: deps.db,
+                cfg: deps.cfg,
+                fetch: deps.fetch as never,
+                mail: deps.mail,
+              }),
+            ),
+            15_000,
+          ),
+          setInterval(
+            safe('agent-silence', () => silentTick(deps)),
+            30_000,
           ),
           setInterval(
             safe('measure-alerts', () => measureAlertTick(deps)),

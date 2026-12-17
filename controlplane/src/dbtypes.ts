@@ -71,6 +71,27 @@ export interface AlertEventRow {
   detail: any | null;
 }
 
+export interface AlertOutboxRow {
+  id: string;
+  dedup_key: string;
+  org_id: string;
+  rule_id: string;
+  check_id: string;
+  agent_id: string;
+  state: string;
+  reminder: boolean;
+  since: Date;
+  channel: any;
+  event: any;
+  event_id: string | null;
+  status: string;
+  attempts: number;
+  next_attempt_at: Date;
+  last_error: string | null;
+  created_at: Date;
+  sent_at: Date | null;
+}
+
 export interface AlertRuleChannelRow {
   rule_id: string;
   channel_id: string;
@@ -625,6 +646,15 @@ export interface PasswordTokenRow {
   created_at: Date;
 }
 
+export interface PendingEvalRow {
+  uid: string;
+  check_id: string;
+  slug: string;
+  agent_uuid: string;
+  agent_id: string;
+  due_at: Date;
+}
+
 export interface ProxyProfileRow {
   org_id: string;
   name: string;
@@ -1117,6 +1147,7 @@ export interface Tables {
   ai_settings: AiSettingRow;
   alert_channels: AlertChannelRow;
   alert_events: AlertEventRow;
+  alert_outbox: AlertOutboxRow;
   alert_rule_channels: AlertRuleChannelRow;
   alert_rules: AlertRuleRow;
   alert_state: AlertStateRow;
@@ -1163,6 +1194,7 @@ export interface Tables {
   pair_last: PairLastRow;
   partition_plan: PartitionPlanRow;
   password_tokens: PasswordTokenRow;
+  pending_evals: PendingEvalRow;
   proxy_profiles: ProxyProfileRow;
   record_inputs: RecordInputRow;
   record_sessions: RecordSessionRow;

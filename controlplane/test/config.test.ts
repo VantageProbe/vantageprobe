@@ -5,6 +5,21 @@ import { teamRolesFromGroups } from '../src/auth';
 import { testConfig } from './helpers';
 
 describe('config', () => {
+  it('production mode refuses a header sign-in that gives every user viewer on every team', () => {
+    const header = { authMode: 'header' as const, proxySecret: 'a-long-enough-secret' };
+    assert.doesNotThrow(() => validateConfig(testConfig(header)));
+    assert.throws(
+      () => validateConfig(testConfig({ ...header, production: true })),
+      /AUTH_VIEWER_GROUP/,
+    );
+    assert.doesNotThrow(() =>
+      validateConfig(testConfig({ ...header, production: true, viewerGroup: 'staff' })),
+    );
+    assert.doesNotThrow(() =>
+      validateConfig(testConfig({ ...header, production: true, teamGroupPrefix: 'vp-' })),
+    );
+    assert.equal(loadConfig().production, false);
+  });
   it('refuses header sign-on without a proxy secret', () => {
     assert.throws(
       () => validateConfig(testConfig({ authMode: 'header', proxySecret: '' })),

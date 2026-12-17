@@ -155,8 +155,9 @@ describe('storage: rollups, evidence policy, cap', () => {
       await fsp.utimes(d, t, t);
       if (status)
         await ctx.db.query(
-          `INSERT INTO runs (uid, run_id, ts, check_id, test_id, status) VALUES ($1,$1,now(),$2,'site',$3)`,
-          [uid, checkId, status],
+          `INSERT INTO runs (uid, run_id, ts, check_id, test_id, status, report_path, results_path)
+           VALUES ($1,$1,now(),$2,'site',$3,$4,$1)`,
+          [uid, checkId, status, `${uid}/html/index.html`],
         );
     };
     await mk('job-p-new', 'passed', 1);
@@ -175,6 +176,20 @@ describe('storage: rollups, evidence policy, cap', () => {
       [true, false, true, false],
     );
     assert.equal(r.removed, 2);
+    const paths = Object.fromEntries(
+      (
+        await ctx.db.query<{
+          uid: string;
+          report_path: string | null;
+          results_path: string | null;
+        }>(`SELECT uid, report_path, results_path FROM runs WHERE uid LIKE 'job-%'`)
+      ).rows.map((r) => [r.uid, r]),
+    );
+    assert.equal(paths['job-p-old'].report_path, null);
+    assert.equal(paths['job-p-old'].results_path, null);
+    assert.equal(paths['job-f-ancient'].report_path, null);
+    assert.equal(paths['job-p-new'].report_path, 'job-p-new/html/index.html');
+    assert.equal(paths['job-f-old'].report_path, 'job-f-old/html/index.html');
   });
 
   it('removes the oldest evidence first when over the size cap', async () => {

@@ -1,0 +1,1 @@
+A browser run that was given team secrets no longer ships its Playwright trace archives (trace.zip) as evidence, since values typed into forms or sent in headers sit compressed inside them and cannot be scrubbed. Secrets are now also hidden in their Base64 forms in results.

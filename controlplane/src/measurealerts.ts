@@ -1,3 +1,4 @@
+import { outboundFetch } from './destinations';
 import type { Config } from './config';
 import type { Db } from './db';
 import type { Mailer } from './mailer';
@@ -361,7 +362,7 @@ async function tell(
     const res = await deliver(
       db,
       cfg,
-      (deps.fetch ?? fetch) as FetchLike,
+      (deps.fetch ?? outboundFetch) as FetchLike,
       deps.mail,
       {
         kind: ch.kind,

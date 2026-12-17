@@ -1,0 +1,1 @@
+Every failed run explains itself in one card: what went wrong in plain words (Playwright's messages read as sentences, HTTP statuses named), where it stopped, how far it reaches and since when, what changed since the last good run, and links to the evidence. Alerts carry the same sentence in a new `what` field.

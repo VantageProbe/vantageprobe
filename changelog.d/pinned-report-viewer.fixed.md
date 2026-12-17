@@ -1,0 +1,1 @@
+A run's Playwright report and trace viewer are now served from the Playwright copy the image ships, with only the report's data taken from the run, so a report an agent uploaded can no longer run its own script as the signed-in person. Reports from a different Playwright version open under a sandbox.

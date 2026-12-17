@@ -1,0 +1,1 @@
+Browser checks in a tests repository made before page quality existed now get it: the control plane brings the repository's fixture, quality.ts and step runner up to date when it starts (in a commit of their own), and a run without page quality says why.

@@ -11,7 +11,10 @@
 services:
   controlplane:
     ports: !reset []
+    networks: [default, storage]
     environment:
+      # the nginx load balancer is the only thing that reaches the replicas, and sits on this private network
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-loopback,uniquelocal}
       S3_ENDPOINT: http://objectstore:8333
       SECRETS_KEY: ${SECRETS_KEY:?set SECRETS_KEY in .env (the same on every replica)}
       S3_BUCKET: ${S3_BUCKET:-vantageprobe}
@@ -36,6 +39,9 @@ services:
   objectstore:
     image: chrislusf/seaweedfs:3.80
     restart: unless-stopped
+    # `weed server` also listens for its master (9333), volume (8080) and filer (8888) with no sign-in. Only the control plane shares this
+    # network, so the agents (which run test code) and anything else on the default network cannot reach those ports.
+    networks: [storage]
     environment:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
@@ -50,6 +56,10 @@ services:
   agent:
     environment:
       CONTROL_URL: http://lb:8080
+
+networks:
+  storage:
+    internal: true
 
 volumes:
   objectdata:

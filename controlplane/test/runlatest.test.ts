@@ -129,8 +129,11 @@ describe('run_latest', () => {
     const r = await q(`SELECT relrowsecurity FROM pg_class WHERE relname = 'run_latest'`);
     assert.equal(r.rows[0].relrowsecurity, true);
     assert.equal(
-      (await q(`SELECT count(*)::int AS n FROM pg_policies WHERE tablename = 'run_latest'`)).rows[0]
-        .n,
+      (
+        await q(
+          `SELECT count(*)::int AS n FROM pg_policies WHERE tablename = 'run_latest' AND policyname = 'team_isolation'`,
+        )
+      ).rows[0].n,
       1,
     );
   });

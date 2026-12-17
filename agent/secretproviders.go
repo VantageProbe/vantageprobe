@@ -148,6 +148,15 @@ func withSecretValues(c Check, vals map[string]string) Check {
 	return c
 }
 
+// secretForms are the ways a secret can appear in a file: as is, escaped for JSON, a query string or a path, and as base64 (four alphabets).
+func secretForms(v string) []string {
+	j, _ := json.Marshal(v)
+	b := []byte(v)
+	return []string{v, string(j[1 : len(j)-1]), url.QueryEscape(v), url.PathEscape(v),
+		base64.StdEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+		base64.URLEncoding.EncodeToString(b), base64.RawURLEncoding.EncodeToString(b)}
+}
+
 // scrubOutput replaces every fetched value in a result with ***, in each of its forms (plain, JSON
 // escaped, URL escaped), so a response that echoes a token never leaves the agent.
 func scrubOutput(out runOutput, vals map[string]string) runOutput {
@@ -161,10 +170,7 @@ func scrubOutput(out runOutput, vals map[string]string) runOutput {
 		return out
 	}
 	sort.Slice(vs, func(i, j int) bool { return len(vs[i]) > len(vs[j]) })
-	forms := func(v string) []string {
-		j, _ := json.Marshal(v)
-		return []string{v, string(j[1 : len(j)-1]), url.QueryEscape(v), url.PathEscape(v)}
-	}
+	forms := secretForms
 	text := func(s string) string {
 		for _, v := range vs {
 			for _, f := range forms(v) {

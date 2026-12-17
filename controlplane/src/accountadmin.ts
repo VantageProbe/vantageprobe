@@ -43,7 +43,10 @@ export function registerAdministration(kit: AccountKit): void {
         return back(reply, 'err', 'A team with that name already exists.');
       throw e;
     }
-    reply.header('set-cookie', cookieHeader(cfg, COOKIE_ORG, slug, 365 * 86400));
+    reply.header(
+      'set-cookie',
+      cookieHeader(cfg, COOKIE_ORG, slug, 365 * 86400, req.protocol === 'https'),
+    );
     return back(
       reply,
       'ok',
@@ -179,7 +182,8 @@ export function registerAdministration(kit: AccountKit): void {
         forgetRepo(dir);
         await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
       }
-      if (U(req).orgSlug === slug) reply.header('set-cookie', cookieHeader(cfg, COOKIE_ORG, '', 0));
+      if (U(req).orgSlug === slug)
+        reply.header('set-cookie', cookieHeader(cfg, COOKIE_ORG, '', 0, req.protocol === 'https'));
       return back(reply, 'ok', `Team "${org.name}" and everything in it was deleted.`);
     }),
   );

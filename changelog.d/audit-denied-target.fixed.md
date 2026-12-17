@@ -1,0 +1,1 @@
+**A refused change in the audit log names what it tried to change.** Someone without permission who tried to remove or edit something was logged with an empty target; the entry now names it, as a successful change does.

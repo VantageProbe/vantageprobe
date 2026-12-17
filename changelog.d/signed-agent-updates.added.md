@@ -1,0 +1,1 @@
+Endpoint agent self-update can require a signature: with an update key (built in by the release workflow when `UPDATE_PUBLIC_KEY` and the `UPDATE_SIGNING_KEY` secret are set, or `UPDATE_PUBLIC_KEY` at run time), an update is installed only if `SHA256SUMS.ed25519` verifies. Without a key the behavior is unchanged.

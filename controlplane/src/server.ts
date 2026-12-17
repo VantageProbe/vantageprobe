@@ -3,7 +3,7 @@ import { startLeader } from './leader';
 import { startAuditStream } from './audit';
 import { objectClient } from './evidence';
 import { loadConfig, validateConfig, type Config } from './config';
-import { connect, migrate, type Db } from './db';
+import { connect, detectRls, migrate, type Db } from './db';
 import { buildApp } from './app';
 import { makeMailer } from './mailer';
 import { startLoops } from './scheduler';
@@ -19,6 +19,7 @@ import { ensureInitialAdmin, firstRunNotice } from './firstrun';
 import { loadServerSettings } from './serversettings';
 import { isFreshInstall, setUpSelfMonitoring, loadSelfRum, isLoopback } from './selfmonitor';
 import { ensureBootstrapToken, ensureSecretsKey } from './keyfile';
+import { configureOutbound } from './destinations';
 
 export type BootstrapAction = 'created' | 'unchanged' | 'token-updated' | 'renamed';
 
@@ -110,10 +111,18 @@ export async function bootstrap(db: Db, cfg: Config): Promise<void> {
     ),
   );
   await loadServerSettings(db, cfg);
+  if (cfg.production && cfg.publicUrl.startsWith('http://') && !isLoopback(cfg.publicUrl))
+    throw new Error(
+      `VANTAGEPROBE_ENV=production: PUBLIC_URL is ${cfg.publicUrl}, so passwords and agent tokens would cross the network in clear text. Use an https:// address behind a TLS proxy (docs/security.md)`,
+    );
   // decided before the first administrator is made: a database with a user in it is not new
   const fresh = cfg.selfMonitor && cfg.publicUrl && (await isFreshInstall(db));
   const first = await ensureInitialAdmin(db, cfg);
   if (first) console.log('\n' + firstRunNotice(first) + '\n');
+  if (cfg.publicUrl.startsWith('http://') && !isLoopback(cfg.publicUrl))
+    console.warn(
+      `PUBLIC_URL is ${cfg.publicUrl}: passwords and agent tokens cross the network in clear text. Put a TLS proxy in front (docs/security.md) and use an https:// address.`,
+    );
   if (cfg.bootstrapAgentToken) {
     const r = await reconcileBootstrapAgent(
       db,
@@ -149,11 +158,15 @@ export async function bootstrap(db: Db, cfg: Config): Promise<void> {
 
 async function main() {
   const cfg = loadConfig();
+  configureOutbound({ blockPrivate: cfg.webhookBlockPrivate });
   validateConfig(cfg);
+  // With DATABASE_ADMIN_URL the schema owner runs the migrations on its own short-lived connection, and everything else uses
+  // DATABASE_URL, which can then be a role that owns nothing (docs/operations.md, "Running as a least-privileged role").
+  const admin = cfg.databaseAdminUrl ? connect(cfg.databaseAdminUrl, 2) : null;
   const db = connect(cfg.databaseUrl, cfg.dbPoolMax);
   for (let i = 0; ; i++) {
     try {
-      const applied = await migrate(db);
+      const applied = await migrate(admin ?? db);
       if (applied.length) console.log('applied migrations:', applied.join(', '));
       break;
     } catch (e) {
@@ -166,6 +179,23 @@ async function main() {
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
+  if (admin) {
+    await admin.end();
+    try {
+      await db.query('SELECT 1 FROM roles LIMIT 1');
+    } catch (e) {
+      if ((e as { code?: string }).code === '42501')
+        throw new Error(
+          'DATABASE_URL\'s role cannot read the schema yet. The migrations have run; now grant it the runtime roles as the owner: GRANT vantageprobe_system TO <role>; GRANT vantageprobe_app TO <role> WITH INHERIT FALSE, SET TRUE; (docs/operations.md, "Running as a least-privileged role"), then start again.',
+        );
+      throw e;
+    }
+    await detectRls(db);
+    if (!db.rls)
+      console.warn(
+        'row-level security is not active for DATABASE_URL: the role cannot switch to vantageprobe_app (grant it with: GRANT vantageprobe_app TO <role> WITH INHERIT FALSE, SET TRUE)',
+      );
+  }
   const tok = ensureBootstrapToken(cfg);
   if (tok.message) console.log(`bootstrap agent: ${tok.message}`);
   const key = await ensureSecretsKey(db, cfg);
@@ -174,11 +204,14 @@ async function main() {
       `secrets: ${key.message}`,
     );
   await bootstrap(db, cfg);
-  if (cfg.secretsKeyPrevious) {
+  // Every start: secrets under an old key, or saved before they were bound to their team, are re-encrypted. This used to run only when
+  // SECRETS_KEY_PREVIOUS was set, so the old form was never cleaned up on an ordinary install.
+  {
     const r = await rotateSecrets(db, cfg);
-    console.log(
-      `secret key rotation: ${r.rotated} re-encrypted under the current key${r.unreadable ? `, ${r.unreadable} unreadable (add the key that encrypted them to SECRETS_KEY_PREVIOUS)` : ''}`,
-    );
+    if (r.rotated || r.unreadable)
+      console.log(
+        `secret key rotation: ${r.rotated} re-encrypted under the current key and team${r.unreadable ? `, ${r.unreadable} unreadable (add the key that encrypted them to SECRETS_KEY_PREVIOUS)` : ''}`,
+      );
   }
   if (cfg.rlsRequired && !db.rls)
     throw new Error(
@@ -242,6 +275,8 @@ async function main() {
       ),
   });
   runtime.leader = () => leader.isLeader();
+  runtime.wakeLive = () => wake.live;
+  runtime.changesLive = () => changes.live;
   const stopLoops = startLoops(db, cfg, leader, deps);
   const stopStream = startAuditStream(db, cfg, () => leader.isLeader());
   if (cfg.auditStreamUrl) console.log('streaming audit events to the receiver in AUDIT_STREAM_URL');

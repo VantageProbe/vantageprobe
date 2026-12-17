@@ -1,0 +1,1 @@
+Alert, workflow and model requests no longer follow a redirect to a link-local or (with `WEBHOOK_BLOCK_PRIVATE`) private address, and the metadata addresses of Alibaba and Azure and the hex and NAT64 spellings of 169.254.169.254 are refused.

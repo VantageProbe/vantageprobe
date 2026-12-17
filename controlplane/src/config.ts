@@ -3,6 +3,8 @@ export type AuthMode = 'basic' | 'header';
 export interface Config {
   port: number;
   databaseUrl: string;
+  /** An owner connection used only to run migrations at start; when set, DATABASE_URL can be a least-privileged login role. */
+  databaseAdminUrl: string;
   artifactDir: string;
   publicUrl: string;
   authMode: AuthMode;
@@ -69,6 +71,7 @@ export interface Config {
   smtpUrl: string;
   /** 64 hex characters (openssl rand -hex 32). Encrypts team secrets; without it the secret manager is off. */
   secretsKey: string;
+  secretsLegacyRead: boolean; // read a secret saved before it was bound to its team (re-bound at start-up); off refuses the old form
   secretsKeyPrevious: string; // comma-separated old keys, tried for decryption and migrated to the current key at startup
   /** Bearer token for the all-teams /metrics endpoint. Empty = that endpoint is off (team tokens still work on /api/v1/org/metrics). */
   metricsToken: string;
@@ -96,6 +99,12 @@ export interface Config {
   outsideData: 'off' | 'ripestat';
   /** Refuse alert destinations on private networks (WEBHOOK_BLOCK_PRIVATE). Link-local addresses are always refused. */
   webhookBlockPrivate: boolean;
+  /** Which peers may say who the client is with X-Forwarded-For: 'true', 'false', or a comma list of addresses, CIDRs and the names loopback, linklocal, uniquelocal. */
+  trustedProxies: string;
+  /** VANTAGEPROBE_ENV=production: refuse to start with settings that are only safe on a trusted machine. */
+  production: boolean;
+  /** How long a check's "usual duration" is reused between results (alert rules that compare with it). 0 works it out every time. */
+  baselineCacheSeconds: number;
   smtpFrom: string;
 }
 
@@ -120,6 +129,7 @@ export function loadConfig(): Config {
   const cfg: Config = {
     port: int(env.PORT, 8080),
     databaseUrl: env.DATABASE_URL ?? '',
+    databaseAdminUrl: env.DATABASE_ADMIN_URL ?? '',
     artifactDir: env.ARTIFACT_DIR ?? './artifacts',
     publicUrl: (env.PUBLIC_URL ?? '').replace(/\/$/, ''),
     authMode,
@@ -182,6 +192,7 @@ export function loadConfig(): Config {
     testsRemote: env.TESTS_REMOTE ?? '',
     smtpUrl: env.SMTP_URL ?? '',
     secretsKey: env.SECRETS_KEY ?? '',
+    secretsLegacyRead: !/^(off|false|0|no)$/i.test(env.SECRETS_LEGACY_READ ?? ''),
     secretsKeyPrevious: env.SECRETS_KEY_PREVIOUS ?? '',
     metricsToken: env.METRICS_TOKEN ?? '',
     rlsRequired: env.RLS_REQUIRED === 'true',
@@ -198,6 +209,9 @@ export function loadConfig(): Config {
     rumRatePerMin: intOrZero(env.RUM_RATE_PER_MIN, 300),
     rumSiteRatePerMin: intOrZero(env.RUM_SITE_RATE_PER_MIN, 6000),
     rumRetentionDays: Math.max(1, int(env.RUM_RETENTION_DAYS, 30)),
+    trustedProxies: (env.TRUSTED_PROXIES ?? 'loopback').trim(),
+    baselineCacheSeconds: Math.max(0, Number(env.BASELINE_CACHE_SECONDS ?? 300) || 0),
+    production: (env.VANTAGEPROBE_ENV ?? '').trim().toLowerCase() === 'production',
     webhookBlockPrivate: ['1', 'true', 'yes', 'on'].includes(
       (env.WEBHOOK_BLOCK_PRIVATE ?? '').trim().toLowerCase(),
     ),
@@ -250,6 +264,12 @@ export function validateConfig(cfg: Config): void {
   if (cfg.authMode === 'basic' && cfg.adminPassword && cfg.adminPassword.length < 8) {
     throw new Error(
       'ADMIN_PASSWORD must be at least 8 characters (or leave it unset and one is generated)',
+    );
+  }
+  if (cfg.production && cfg.authMode === 'header' && !cfg.viewerGroup && !cfg.teamGroupPrefix) {
+    throw new Error(
+      'VANTAGEPROBE_ENV=production: AUTH_MODE=header with no AUTH_VIEWER_GROUP and no AUTH_TEAM_GROUP_PREFIX makes every user ' +
+        'the proxy signs in a viewer on every team. Set one of them so access follows the groups your identity provider sends',
     );
   }
   if (cfg.authMode === 'header' && cfg.proxySecret.length < 16) {

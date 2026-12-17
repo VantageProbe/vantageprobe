@@ -16,8 +16,8 @@ const png = `data:image/png;base64,${PNG.toString('base64')}`;
 describe('mapping a host name to a status page', () => {
   it('serves the page at the root of its own domain, and nothing else there', () => {
     _setDomains(new Map([['status.example.com', 'acme']]));
-    const r = (url: string, host: string, extra: Record<string, string> = {}) =>
-      rewriteUrl({ url, headers: { host, ...extra } });
+    const r = (url: string, host: string, extra: Record<string, string> = {}, proxy = false) =>
+      rewriteUrl({ url, headers: { host, ...extra } }, proxy);
     assert.equal(r('/', 'status.example.com'), '/status/acme');
     assert.equal(r('/?format=json', 'status.example.com:8443'), '/status/acme?format=json');
     assert.equal(r('/feed.atom', 'STATUS.example.com'), '/status/acme/feed.atom');
@@ -49,9 +49,14 @@ describe('mapping a host name to a status page', () => {
     );
     assert.equal(r('/', 'vantageprobe.example.com'), '/');
     assert.equal(
-      r('/', 'internal:8080', { 'x-forwarded-host': 'status.example.com' }),
+      r('/', 'internal:8080', { 'x-forwarded-host': 'status.example.com' }, true),
       '/status/acme',
       'behind a proxy the forwarded host counts',
+    );
+    assert.equal(
+      r('/', 'internal:8080', { 'x-forwarded-host': 'status.example.com' }),
+      '/',
+      'from anyone else it is only a header they typed',
     );
     _setDomains(new Map());
     assert.equal(r('/', 'status.example.com'), '/');

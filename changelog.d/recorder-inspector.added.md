@@ -1,0 +1,1 @@
+The recorder and the editor's live browser have an **Inspect** button: a panel with the elements on the page (named as a step would name them, outlined on the picture when pointed at, with *Check* and *Copy target*) and the page's console, uncaught errors and failed requests.

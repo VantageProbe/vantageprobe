@@ -539,6 +539,7 @@ export function registerScim(root: FastifyInstance, db: Db): void {
     };
     /** Sets the members the SCIM source holds for this team and role. Roles an admin gave manually are not overridden. */
     const setMembers = async (
+      req: FastifyRequest,
       g: { org: ScimOrg; role: string },
       ids: string[],
       mode: 'replace' | 'add' | 'remove',
@@ -568,6 +569,14 @@ export function registerScim(root: FastifyInstance, db: Db): void {
               `INSERT INTO org_members (org_id, user_id, role, source) VALUES ($1,$2,$3,'scim') ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role WHERE org_members.source = 'scim'`,
               [g.org.id, id, g.role],
             );
+      });
+      await auditWrite(db, {
+        actor: 'scim',
+        actorType: 'scim',
+        action: 'scim.group_members',
+        target: `${g.org.slug}:${g.role}`,
+        detail: `${mode} ${valid.length} member${valid.length === 1 ? '' : 's'}`,
+        req,
       });
     };
     const memberIds = (v: unknown): string[] =>
@@ -612,12 +621,12 @@ export function registerScim(root: FastifyInstance, db: Db): void {
     app.post('/scim/v2/Groups', async (req, reply) => {
       const b = (req.body ?? {}) as Obj;
       const g = await need(String(b.displayName ?? ''));
-      await setMembers(g, memberIds(b.members), 'add');
+      await setMembers(req, g, memberIds(b.members), 'add');
       return send(reply, 201, await groupJson(g.org, g.role, base(req)));
     });
     app.put('/scim/v2/Groups/:id', async (req, reply) => {
       const g = await need(param(req, 'id'));
-      await setMembers(g, memberIds((req.body as Obj)?.members), 'replace');
+      await setMembers(req, g, memberIds((req.body as Obj)?.members), 'replace');
       return send(reply, 200, await groupJson(g.org, g.role, base(req)));
     });
     app.patch('/scim/v2/Groups/:id', async (req, reply) => {
@@ -631,13 +640,16 @@ export function registerScim(root: FastifyInstance, db: Db): void {
         const path = String(op.path ?? '');
         if (!path.startsWith('members') && path !== '') continue; // renaming a group is not supported: the name is the team and role
         if (kind === 'remove') {
-          const m = /members\[value eq "([^"]+)"\]/i.exec(path);
-          if (m) await setMembers(g, [m[1]], 'remove');
+          const m = /^members\[\s*value\s+eq\s+["']([^"']+)["']\s*\]$/i.exec(path);
+          if (m) await setMembers(req, g, [m[1]], 'remove');
           else if (path === 'members' && op.value)
-            await setMembers(g, memberIds(op.value), 'remove');
-          else await setMembers(g, [], 'replace');
+            await setMembers(req, g, memberIds(op.value), 'remove');
+          else if (path === 'members') await setMembers(req, g, [], 'replace');
+          // A filter we cannot read must not fall through to "remove everyone".
+          else throw new ScimError(400, `Cannot read the path "${path}".`, 'invalidPath');
         } else
           await setMembers(
+            req,
             g,
             memberIds(path ? op.value : op.value?.members),
             kind === 'replace' ? 'replace' : 'add',
@@ -647,7 +659,7 @@ export function registerScim(root: FastifyInstance, db: Db): void {
     });
     app.delete('/scim/v2/Groups/:id', async (req, reply) => {
       const g = await need(param(req, 'id'));
-      await setMembers(g, [], 'replace');
+      await setMembers(req, g, [], 'replace');
       return reply.code(204).send();
     });
   });

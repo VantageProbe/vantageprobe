@@ -1,0 +1,1 @@
+In the editor's live browser, Run this step runs only that step on every agent, whatever copy of the step runner its tests folder has (the session now carries the control plane's own). Adding steps from the live browser, or importing them, replaces the empty "Go to /" a new test starts with instead of leaving it above them.

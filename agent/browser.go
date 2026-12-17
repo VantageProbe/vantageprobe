@@ -483,7 +483,13 @@ func (a *Agent) runBrowserOnce(ctx context.Context, j Job) runOutput {
 	runDir := filepath.Join(outDir, runID)
 	switch {
 	case res.Status == "failed" || keepFilm:
-		if p, err := tarGzDir(runDir); err == nil {
+		// A run that was given secrets keeps its Playwright traces, rewritten: every value is replaced in the trace's text and what is not
+		// text (pictures of the page) is left out, because a secret cannot be found in a picture. A trace that cannot be rewritten is deleted.
+		if len(secretVals) > 0 {
+			scrubRunTraces(runDir, secretVals)
+		}
+		keep := func(string) bool { return true }
+		if p, err := tarGzFiltered(runDir, keep); err == nil {
 			out.ArtifactPath = p
 		}
 	case cfgBool(j.Check.Config, "visual", false) || screenshotMode(j.Check.Config) == "all":

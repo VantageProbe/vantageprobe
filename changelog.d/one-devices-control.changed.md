@@ -1,0 +1,1 @@
+Browser checks have one Devices control instead of a single-device list beside a several-devices list that overrode it: tick one device to emulate it, several to run the test on each. Checks made with a single device show it ticked.

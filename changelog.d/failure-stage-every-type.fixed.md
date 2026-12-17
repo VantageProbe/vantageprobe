@@ -1,0 +1,1 @@
+Database, gRPC, DNS, NTP and SIP checks now say which stage a failure stopped in, like the other check types, so the run page can point at a cause. A connection that is refused names the port, and a UDP question to a closed port says so plainly.

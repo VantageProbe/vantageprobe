@@ -1,0 +1,1 @@
+A run that was given secrets now keeps its Playwright trace, rewritten on the agent with every secret value replaced and the pictures left out, instead of dropping the trace altogether. A trace that cannot be rewritten is deleted.

@@ -1,0 +1,1 @@
+A passed browser result with visual comparison is now held until its pictures are compared, so a changed page no longer sends a "resolved" alert first. Held results are evaluated after 3 minutes if the pictures never arrive.

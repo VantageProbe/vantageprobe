@@ -1,4 +1,4 @@
-import { connect, migrate, type ScopedPool } from '../src/db';
+import { connect, detectRls, migrate, type ScopedPool } from '../src/db';
 import type { Config } from '../src/config';
 import type { DnsLike } from '../src/ipinfo';
 import { buildApp } from '../src/app';
@@ -6,6 +6,11 @@ import { bootstrap } from '../src/server';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+/** When set, the suite runs as this least-privileged login role (see freshDb). */
+export const RUNTIME_ROLE = /^[a-z_][a-z0-9_]*$/.test(process.env.TEST_RUNTIME_ROLE ?? '')
+  ? process.env.TEST_RUNTIME_ROLE
+  : '';
 
 export const TEST_DB = process.env.TEST_DATABASE_URL ?? 'postgresql://pgtest@localhost:5544/cptest';
 
@@ -22,13 +27,31 @@ export async function freshDb(): Promise<ScopedPool> {
     }
   }
   await migrate(pool);
-  return pool;
+  if (!RUNTIME_ROLE) return pool;
+  // TEST_RUNTIME_ROLE=<name>: everything after the migrations runs as a plain login role that owns nothing, the way a production install
+  // can (docs/operations.md, "Running as a least-privileged role"), so the whole suite shows what that role cannot do.
+  await pool.query(
+    `DO $$ BEGIN
+       IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${RUNTIME_ROLE}') THEN CREATE ROLE ${RUNTIME_ROLE} LOGIN; END IF;
+     END $$;
+     GRANT vantageprobe_system TO ${RUNTIME_ROLE};
+     GRANT vantageprobe_app TO ${RUNTIME_ROLE} WITH INHERIT FALSE, SET TRUE;
+     GRANT CONNECT ON DATABASE ${new URL(TEST_DB).pathname.slice(1)} TO ${RUNTIME_ROLE};`,
+  );
+  await pool.end();
+  const u = new URL(TEST_DB);
+  u.username = RUNTIME_ROLE;
+  u.password = '';
+  const rt = connect(u.toString());
+  await detectRls(rt);
+  return rt;
 }
 
 export function testConfig(over: Partial<Config> = {}): Config {
   return {
     port: 0,
     databaseUrl: TEST_DB,
+    databaseAdminUrl: '',
     artifactDir: fs.mkdtempSync(path.join(os.tmpdir(), 'vantageprobe-art-')),
     publicUrl: 'http://cp.test',
     authMode: 'basic',
@@ -59,6 +82,9 @@ export function testConfig(over: Partial<Config> = {}): Config {
     rumRetentionDays: 14,
     outsideData: 'off',
     webhookBlockPrivate: false,
+    trustedProxies: 'loopback,linklocal,uniquelocal',
+    production: false,
+    baselineCacheSeconds: 0,
     artifactMaxGb: 0,
     rollupRetentionDays: 1095,
     rollupDailyRetentionDays: 1825,
@@ -77,6 +103,7 @@ export function testConfig(over: Partial<Config> = {}): Config {
     testsRemote: '',
     smtpUrl: '',
     secretsKey: 'ab'.repeat(32),
+    secretsLegacyRead: true,
     secretsKeyPrevious: '',
     metricsToken: '',
     rlsRequired: false,
@@ -267,4 +294,14 @@ export async function runPage(
   return r.statusCode === 302 && r.headers.location
     ? app.inject({ method: 'GET', url: String(r.headers.location).split('#')[0], headers })
     : r;
+}
+
+/** Runs SQL as the schema owner, for a test that replays a migration even when the suite runs as the least-privileged role (TEST_RUNTIME_ROLE). */
+export async function asOwner(sql: string): Promise<void> {
+  const owner = connect(TEST_DB, 1);
+  try {
+    await owner.query(sql);
+  } finally {
+    await owner.end();
+  }
 }

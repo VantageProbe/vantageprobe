@@ -42,6 +42,8 @@ jobs:
       - run: cd agent && go vet ./... && go test ./...
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
+      - name: Playwright, for the report viewer the control plane serves (the report and trace tests read its files)
+        run: cd tests && npm ci --no-audit --no-fund --ignore-scripts
       - run: cd controlplane && npm ci --no-audit --no-fund && npm test
         env:
           TEST_DATABASE_URL: postgresql://pgtest:pw@localhost:${{ job.services.postgres.ports['5432'] }}/cptest

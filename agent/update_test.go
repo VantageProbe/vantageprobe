@@ -110,6 +110,7 @@ func versionOf(t *testing.T, exe string) string {
 }
 
 func TestSelfUpdateReplacesTheBinaryAndRefusesBadReleases(t *testing.T) {
+	t.Setenv("UPDATE_PUBLIC_KEY", "") // these releases are unsigned; a key in the environment (the release job has one) would refuse them
 	dir := t.TempDir()
 	oldBin, newBin := buildAgent(t, dir, "1.0.0"), buildAgent(t, dir, "1.1.0")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -200,6 +201,7 @@ func TestSelfUpdateReplacesTheBinaryAndRefusesBadReleases(t *testing.T) {
 // can start the new one. On Windows this is the case that matters (a running executable cannot be
 // overwritten).
 func TestRunningAgentUpdatesItselfAndExits(t *testing.T) {
+	t.Setenv("UPDATE_PUBLIC_KEY", "") // these releases are unsigned; a key in the environment (the release job has one) would refuse them
 	dir := t.TempDir()
 	oldBin, newBin := buildAgent(t, dir, "2.0.0"), buildAgent(t, dir, "2.1.0")
 	rel := newRelease(t, newBin, "2.1.0")

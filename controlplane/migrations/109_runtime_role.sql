@@ -19,7 +19,11 @@ DECLARE
 BEGIN
   BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'vantageprobe_system') THEN
-      CREATE ROLE vantageprobe_system NOLOGIN;
+      -- roles belong to the whole server, not one database: another database migrating at the same moment can create it between the check and here
+      BEGIN
+        CREATE ROLE vantageprobe_system NOLOGIN;
+      EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+      END;
     END IF;
   EXCEPTION WHEN insufficient_privilege THEN
     RAISE WARNING 'the runtime role split is not set up: % may not create roles. Run this migration as a role that can.', current_user;

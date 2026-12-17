@@ -16,7 +16,11 @@ DECLARE
 BEGIN
   BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'vantageprobe_app') THEN
-      CREATE ROLE vantageprobe_app NOLOGIN;
+      -- roles belong to the whole server, not one database: another database migrating at the same moment can create it between the check and here
+      BEGIN
+        CREATE ROLE vantageprobe_app NOLOGIN;
+      EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+      END;
     END IF;
     EXECUTE format('GRANT vantageprobe_app TO %I', current_user);
   EXCEPTION WHEN insufficient_privilege THEN

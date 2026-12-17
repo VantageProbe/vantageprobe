@@ -1,0 +1,1 @@
+The release runs the same checks as a merge (it calls the CI workflow instead of keeping its own copy), checks the update signing key pair before anything is built or pushed, and starts a dry run by itself every Monday.

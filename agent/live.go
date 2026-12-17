@@ -45,7 +45,9 @@ func (a *Agent) streamLive(ctx context.Context, jobID int64, dir, first string, 
 				lastSteps, p.Steps = b, scrubLiveErrors(b)
 			}
 			if st, err := os.Stat(filepath.Join(dir, "frame.jpg")); err == nil && st.ModTime().After(lastFrame) && st.Size() < 400<<10 {
-				if b, err := os.ReadFile(filepath.Join(dir, "frame.jpg")); err == nil {
+				// A picture the test is still writing (empty, or shorter than the file will be) is left for the next look: marking it as
+				// seen would drop the finished one when the clock is too coarse to tell the two apart.
+				if b, err := os.ReadFile(filepath.Join(dir, "frame.jpg")); err == nil && len(b) > 3 && int64(len(b)) == st.Size() {
 					lastFrame, frame = st.ModTime(), b
 				}
 			}

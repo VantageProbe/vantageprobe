@@ -60,7 +60,7 @@ Some agent tests are opt-in because they need real services: `AGENT_TEST_BROWSER
 
 ## Releasing
 
-A release is a version tag. Before cutting one, run the workflow without publishing anything: **Actions, Release, Run workflow**. A dry run runs the tests, builds both images for amd64 and arm64, every agent and Terraform provider binary, the macOS package and the software bill of materials, and uploads the files as a downloadable artifact; it pushes and signs no image and creates no release.
+A release is a version tag. Before cutting one, run the workflow without publishing anything: **Actions, Release, Run workflow**. A dry run runs the tests, builds both images for amd64 and arm64, every agent and Terraform provider binary, the macOS package and the software bill of materials, and uploads the files as a downloadable artifact; it pushes and signs no image and creates no release. The same dry run starts by itself every Monday, so a change that breaks the release shows up within days. Both the dry run and a real release begin by checking that the update signing key pair is whole and matching (`deploy/sign-update.sh`), before anything is built or pushed, and the tests a release runs are the very ones a merge runs (`ci.yml`, called from `release.yml`).
 
 To release: move the Unreleased entries in `CHANGELOG.md` under a new version heading, commit, then tag and push the tag.
 

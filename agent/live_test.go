@@ -610,3 +610,47 @@ test('slow', async ({ page, monitor }) => {
 		t.Fatalf("watched: status %s, %d step updates, %d pictures", out.Result.Status, steps, frames)
 	}
 }
+
+// A picture the test is still writing (an empty or half-written file) is not sent and not marked as sent: the finished file has the same
+// timestamp when the clock is coarse, and would otherwise never go out.
+func TestStreamLiveWaitsForAPictureThatIsStillBeingWritten(t *testing.T) {
+	var mu sync.Mutex
+	var frames []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var p livePost
+		_ = json.Unmarshal(b, &p)
+		if p.Frame != "" {
+			mu.Lock()
+			frames = append(frames, p.Frame)
+			mu.Unlock()
+		}
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	a := newTestAgent(t, srv.URL)
+	a.token = "tok"
+	dir := t.TempDir()
+	f := filepath.Join(dir, "frame.jpg")
+	at := time.Now().Add(-time.Second)
+	if err := os.WriteFile(f, nil, 0o644); err != nil { // truncated, not yet written
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(f, at, at)
+	stop := a.streamLive(context.Background(), 7, dir, "Starting the browser", 20*time.Millisecond)
+	time.Sleep(120 * time.Millisecond) // several polls see the empty file
+	if err := os.WriteFile(f, []byte("\xff\xd8jpeg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(f, at, at) // the same timestamp as the empty file had
+	time.Sleep(120 * time.Millisecond)
+	stop()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(frames) != 1 {
+		t.Fatalf("the finished picture is sent once, after the empty one is skipped: got %d", len(frames))
+	}
+	if b, _ := base64.StdEncoding.DecodeString(frames[0]); !strings.HasPrefix(string(b), "\xff\xd8") {
+		t.Fatal("the frame must arrive intact")
+	}
+}

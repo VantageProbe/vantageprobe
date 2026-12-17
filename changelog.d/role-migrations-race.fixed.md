@@ -1,0 +1,1 @@
+Two databases on one PostgreSQL server migrating at the same moment could fail with a duplicate role error, because roles belong to the whole server. The role migrations now tolerate losing that race.

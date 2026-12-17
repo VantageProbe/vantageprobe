@@ -95,13 +95,13 @@ func scrubTraceZip(src, dst string, secrets []string) (dropped int, err error) {
 func scrubRunTraces(dir string, secrets []string) {
 	_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
 		if err != nil || !info.Mode().IsRegular() || !strings.HasSuffix(strings.ToLower(p), ".zip") {
-			return nil
+			return nil //nolint:nilerr // an unreadable entry is skipped; only zips are scrubbed
 		}
 		tmp := p + ".scrubbing"
 		if _, err := scrubTraceZip(p, tmp, secrets); err != nil {
 			os.Remove(tmp)
 			os.Remove(p)
-			return nil
+			return nil //nolint:nilerr // the unchecked zip is gone; carry on with the others
 		}
 		if err := os.Rename(tmp, p); err != nil {
 			os.Remove(tmp)

@@ -562,9 +562,6 @@ func firstLine(s string, err error) string {
 	return "check failed"
 }
 
-// tarGzDir writes dir as a .tar.gz in a temp file (entries are relative paths).
-func tarGzDir(dir string) (string, error) { return tarGzFiltered(dir, nil) }
-
 // tarGzFiltered is tarGzDir for the files keep accepts (every file when keep is nil); a folder is written only when it holds one of them.
 func tarGzFiltered(dir string, keep func(rel string) bool) (string, error) {
 	if _, err := os.Stat(dir); err != nil {

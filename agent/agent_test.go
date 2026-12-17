@@ -674,3 +674,6 @@ func TestKeptEvidenceIsCappedOldestFirst(t *testing.T) {
 		t.Error("and it should not be left behind")
 	}
 }
+
+// tarGzDir writes dir as a .tar.gz in a temp file (entries are relative paths).
+func tarGzDir(dir string) (string, error) { return tarGzFiltered(dir, nil) }

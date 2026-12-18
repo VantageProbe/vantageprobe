@@ -36,6 +36,21 @@ describe('deleting a test', () => {
     assert.deepEqual(filesOfTest('helpers/page.ts', all), ['helpers/page.ts']);
   });
 
+  it('builds the tests tarball once per commit and again after a deploy', async () => {
+    const r = await repo();
+    const one = await r.archive();
+    const two = await r.archive();
+    assert.equal(two, one, 'the same commit is answered from what was built, not built again');
+    const [a, b] = await Promise.all([r.archive(), r.archive()]);
+    assert.equal(a, one);
+    assert.equal(b, one);
+    await post('/tests/builder', { name: 'Archive cache', steps });
+    await r.deploy('Add a test', 'tester');
+    const three = await r.archive();
+    assert.notEqual(three, one, 'a new commit gets a new tarball');
+    assert.ok(three.length > 20, 'and it is a real archive');
+  });
+
   it('offers Delete on a test, and on the no-code editor', async () => {
     await post('/tests/builder', { name: 'Checkout', steps });
     const page = (

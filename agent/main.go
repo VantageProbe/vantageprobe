@@ -866,6 +866,9 @@ func (a *Agent) runAttempt(ctx context.Context, j Job) runOutput {
 	if err := refuseLoopback(ctx, j.Check, realNetProbe()); err != nil {
 		return failed(err)
 	}
+	if err := refuseNotAllowed(ctx, j.Check, realNetProbe()); err != nil {
+		return failed(err)
+	}
 	if err := refuseDenied(ctx, j.Check, realNetProbe()); err != nil {
 		return failed(err)
 	}

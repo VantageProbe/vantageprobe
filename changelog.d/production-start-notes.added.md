@@ -1,0 +1,1 @@
+With `VANTAGEPROBE_ENV=production` the control plane now says at start when the audit log has no copy kept elsewhere (`AUDIT_STREAM_URL`) and when the runtime database user also owns the schema (`DATABASE_ADMIN_URL`). They are warnings; nothing is refused.

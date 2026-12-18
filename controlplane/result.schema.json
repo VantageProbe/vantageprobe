@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://vantageprobe.dev/schema/result.json",
+  "title": "Agent result",
+  "description": "What an agent POSTs to /api/agent/results for one finished run. The agent's Result struct (agent/main.go) and the control plane's ingest both follow this file; agent/contract_test.go and controlplane/test/contract.test.ts fail when either drifts. Unknown fields are allowed so an older control plane accepts a newer agent.",
+  "type": "object",
+  "required": ["job_id", "status", "started_at"],
+  "additionalProperties": true,
+  "properties": {
+    "job_id": { "type": "integer" },
+    "status": { "enum": ["passed", "failed"] },
+    "raw_status": { "type": "string" },
+    "started_at": { "type": "string" },
+    "clock_offset_ms": { "type": "number" },
+    "duration_ms": { "type": "number", "minimum": 0, "maximum": 86400000 },
+    "retries": { "type": "integer", "minimum": 0 },
+    "error": { "type": "string" },
+    "steps": { "type": ["object", "null"], "additionalProperties": { "type": "number" } },
+    "navigation": { "type": ["object", "null"] },
+    "network": { "type": ["object", "null"] },
+    "console": { "type": ["object", "null"] },
+    "requests": { "type": ["array", "null"] },
+    "data": { "type": ["object", "null"] },
+    "has_artifacts": { "type": "boolean" }
+  }
+}

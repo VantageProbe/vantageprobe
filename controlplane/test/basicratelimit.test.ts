@@ -26,6 +26,38 @@ describe('password sign-in over HTTP Basic', () => {
     }
   });
 
+  it('does not count correct passwords against the limit (a script that signs in on every call)', async () => {
+    const ctx = await makeApp();
+    try {
+      const org = (await ctx.db.query(`SELECT id FROM orgs WHERE slug = 'main'`)).rows[0].id;
+      const uid = (
+        await ctx.db.query(
+          `INSERT INTO users (username, password_hash) VALUES ('scripted', $1) RETURNING id`,
+          [await hashPassword('a-long-enough-pw1')],
+        )
+      ).rows[0].id;
+      await ctx.db.query(
+        `INSERT INTO org_members (user_id, org_id, role) VALUES ($1, $2, 'viewer')`,
+        [uid, org],
+      );
+      const good = 'Basic ' + Buffer.from('scripted:a-long-enough-pw1').toString('base64');
+      const codes = new Set<number>();
+      for (let i = 0; i < 75; i++)
+        codes.add(
+          (
+            await ctx.app.inject({
+              method: 'GET',
+              url: '/checks',
+              headers: { authorization: good },
+            })
+          ).statusCode,
+        );
+      assert.deepEqual([...codes], [200], 'every correct sign-in is answered, none is limited');
+    } finally {
+      await ctx.close();
+    }
+  });
+
   it('hashes without holding up the event loop', async () => {
     let ticks = 0;
     const timer = setInterval(() => ticks++, 2);

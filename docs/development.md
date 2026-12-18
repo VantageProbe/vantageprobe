@@ -119,3 +119,15 @@ Cases live in `recorder/test/conformance/cases/`: `playground`-style ones need t
 against pages in `conformance/fixtures/`. **Every recorder or runtime bug a case (or a person) finds is reduced to the smallest page that shows it and added to
 `cases/regressions.mjs`**, which runs offline in CI, so a fix for one site hardens the recorder for every site. Say in a comment where the bug was found.
 `CONFORMANCE_ONLY=<text>` runs the cases whose id or area contains it, and `CONFORMANCE_VERBOSE=1` prints the steps each case recorded.
+
+## The agent result contract
+
+What an agent sends for a finished run is described in `controlplane/result.schema.json`. The agent's `Result` struct (`agent/main.go`) and the control plane's ingest follow it. `TestResultMatchesSchema` in the agent fails when a field is added, renamed or retyped on one side only, and `controlplane/test/contract.test.ts` checks the control plane side. At run time every result is checked against the schema in observe mode: a mismatch is counted in `vantageprobe_result_contract_violations_total` and logged once, but the result is still handled. Unknown fields are allowed so an older control plane accepts a newer agent. Change the schema first, then both sides.
+
+## Replaying a detector on history
+
+Before a new way of deciding "this is unusual" is allowed to alert anyone, run it over history. `controlplane/src/replay.ts` runs a detector over a series of runs as if it were live and scores it against the stretches that were really bad: how many incidents it caught, how long after they began, and how many alerts nobody needed. It comes with a seeded generator for scenarios (daily swing, noise, spikes, slowdowns, outages) and three detectors to compare: a fixed limit, the product's usual-range rule (median plus four robust deviations, three runs in a row), and a changepoint detector (a one-sided CUSUM on log latency, with a reference for each hour of the day).
+
+On the generated scenarios the changepoint detector found sustained 20 to 40 percent slowdowns that the other two missed or found much later, with no false alerts; the usual-range rule reacts faster when a slowdown is large. Those numbers are from generated data, so they show the detectors behave as designed, not how they will do on your services.
+
+To try it on your own history: `cd controlplane && npx tsc -p . && cd .. && node deploy/replay.mjs --db <postgres url> --days 30` prints, for each busy check and agent, how many alerts each detector would have raised. The changepoint detector is not wired into alert rules yet.

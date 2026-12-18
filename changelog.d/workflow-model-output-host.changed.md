@@ -1,0 +1,1 @@
+A workflow request can no longer take its host from a language model's answer. The model's text may still fill a path, a query or a body, where it is encoded for where it goes; a request whose address would be decided by it stops with a message saying why.

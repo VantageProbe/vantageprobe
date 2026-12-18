@@ -1,0 +1,1 @@
+A result from an agent with a wrong-typed field (a text `error` that is not text, a `requests` that is not a list, a missing `started_at`, an impossible `duration_ms`) is now refused with a 400. It used to fail with a 500, which a batching agent retried for ever.

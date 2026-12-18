@@ -5,6 +5,7 @@ import type { Mailer } from './mailer';
 import { deliver, type AlertEvent, type Channel } from './notify';
 import { checkDestination, outboundFetch } from './destinations';
 import { ask, redact } from './ai';
+import { redactBody } from './redact';
 import { loadSecretValues, secretRefs, unavailableSecrets } from './secrets';
 import { render, SAMPLE, TemplateError, type Fields } from './templating';
 
@@ -274,6 +275,34 @@ interface RunRow {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * What a language model wrote is text from an untrusted source (it may have read a monitored page that was written to steer it), so
+ * it must never decide where a request goes. The fields an AI step produced are listed in `_ai`; a request whose URL takes its host
+ * (or scheme) from one is refused, while the same field in a path, a query or a body is still fine (those are encoded for where they go).
+ */
+const markModelOutput = (fields: Fields, name: string): void => {
+  const have = new Set(
+    String(fields._ai ?? '')
+      .split(',')
+      .filter(Boolean),
+  );
+  have.add(name);
+  fields._ai = [...have].join(',');
+};
+export function modelOutputInHost(urlTemplate: string, fields: Fields): string | null {
+  const ai = new Set(
+    String(fields._ai ?? '')
+      .split(',')
+      .filter(Boolean),
+  );
+  if (!ai.size) return null;
+  const host = urlTemplate.replace(/^\s*[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0];
+  const lead = /^\s*\{\{/.test(urlTemplate) ? urlTemplate.split(/[/?#]/)[0] : '';
+  for (const m of `${host} ${lead}`.matchAll(/\{\{\s*([A-Za-z0-9_.]+)/g))
+    if (ai.has(m[1])) return m[1];
+  return null;
+}
+
 async function request(
   deps: WfDeps,
   node: WfNode,
@@ -292,6 +321,16 @@ async function request(
     String(fields._org),
     names,
   );
+  const fromModel = modelOutputInHost(str(c.url), fields);
+  if (fromModel)
+    return {
+      out: {},
+      result: {
+        status: 'error',
+        detail: { method, url: str(c.url) },
+        error: `The address of this request comes from {{${fromModel}}}, which a language model wrote. A model's answer can be steered by the pages it read, so it may fill in a path, a query or a body, but not decide the host.`,
+      },
+    };
   const shown = {
     method,
     url: render(str(c.url), fields, { mode: 'url' }),
@@ -369,7 +408,12 @@ async function request(
         out[x.name] = v.slice(0, 1000);
         found[x.name] = out[x.name];
       }
-      const d = { ...detail, status: res.status, response: raw.slice(0, 1000), kept: found };
+      const d = {
+        ...detail,
+        status: res.status,
+        response: redactBody(raw).slice(0, 1000),
+        kept: found,
+      };
       if (res.ok) return { out, result: { status: 'ok', detail: d } };
       last = `HTTP ${res.status}`;
       if (res.status < 500 && res.status !== 429)
@@ -493,6 +537,7 @@ async function step(
       const system = node.config.system ? render(str(node.config.system), fields) : undefined;
       if (dry) {
         fields[`${slug(node.name)}_text`] = '(the answer)';
+        markModelOutput(fields, `${slug(node.name)}_text`);
         return done('ok', {
           status: 'skipped',
           detail: { dry_run: true, system, prompt: redact(prompt).slice(0, LIMITS.bodyKept) },
@@ -500,6 +545,7 @@ async function step(
       }
       const answer = await ask(deps, run.org_id, prompt, system);
       fields[`${slug(node.name)}_text`] = answer;
+      markModelOutput(fields, `${slug(node.name)}_text`);
       return done('ok', {
         status: 'ok',
         detail: {

@@ -62,6 +62,8 @@ services:
       # Optional: an owner connection used only to run migrations, so DATABASE_URL can be a login role that owns nothing (docs/operations.md).
       DATABASE_ADMIN_URL: ${DATABASE_ADMIN_URL:-}
       DATABASE_PASSWORD_FILE: /secrets/postgres-password
+      # on (default): the control plane runs as a login role that owns nothing; off: as the owner, as before (docs/operations.md)
+      DB_ROLE_SPLIT: ${DB_ROLE_SPLIT:-on}
       BOOTSTRAP_AGENT_TOKEN_FILE: /bootstrap/agent-token
       APP_NAME: ${APP_NAME:-VantageProbe}
       # Leave PUBLIC_URL empty to use the address each page is opened with. Set it to the address agents and devices should use (https://...) so every command shown agrees.

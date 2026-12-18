@@ -1,0 +1,1 @@
+`DEADMAN_URL`: the leader calls a dead-man's-switch address while the database answers and no job is stuck waiting for an agent, so an outside service can alert you when VantageProbe itself stops working.

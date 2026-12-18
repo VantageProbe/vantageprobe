@@ -424,16 +424,30 @@ export class TestRepo {
     await this.git(['push', remote, 'HEAD:main']);
   }
 
-  /** The committed tree as a gzip tarball (what agents download). */
-  archive(): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-      execFile(
-        'git',
-        ['archive', '--format=tar.gz', 'HEAD'],
-        { cwd: this.dir, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 },
-        (err, out) => (err ? reject(new RepoError(err.message)) : resolve(out)),
-      );
-    });
+  private built: { sha: string; tar: Promise<Buffer> } | null = null;
+
+  /**
+   * The committed tree as a gzip tarball (what agents download). Built once per commit and kept, so a hundred agents asking after a
+   * deploy cost one `git archive`, not a hundred; asked of an exact commit, so a deploy landing between the question and the build
+   * cannot give the answer for one commit under the name of another.
+   */
+  async archive(): Promise<Buffer> {
+    const sha = await this.git(['rev-parse', 'HEAD']);
+    if (this.built?.sha !== sha) {
+      const tar = new Promise<Buffer>((resolve, reject) => {
+        execFile(
+          'git',
+          ['archive', '--format=tar.gz', sha],
+          { cwd: this.dir, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 },
+          (err, out) => (err ? reject(new RepoError(err.message)) : resolve(out)),
+        );
+      });
+      this.built = { sha, tar };
+      tar.catch(() => {
+        if (this.built?.tar === tar) this.built = null; // a failed build is tried again, not remembered
+      });
+    }
+    return this.built.tar;
   }
 }
 

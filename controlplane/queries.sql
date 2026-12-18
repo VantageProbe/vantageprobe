@@ -82,7 +82,11 @@ WHERE c.id = j.check_id
     OR (j.status = 'pending' AND j.scheduled_for < now() - interval '60 seconds'
         AND EXISTS (SELECT 1 FROM check_sites cs WHERE cs.check_id = j.check_id AND NOT cs.every_agent)
         AND EXISTS (SELECT 1 FROM agents a WHERE a.id = j.agent_id AND (a.last_seen IS NULL OR a.last_seen < now() - interval '90 seconds')))
-    OR (j.status = 'leased'  AND j.lease_expires < now()));
+    OR (j.status = 'leased'  AND j.lease_expires < now())
+    -- a job leased to an agent that has since stopped checking in is freed after a short wait, not after its whole timeout plus a minute: until then
+    -- that agent's other browser tests stay blocked. A result that arrives later is still accepted (see complete).
+    OR (j.status = 'leased' AND j.leased_at < now() - interval '90 seconds'
+        AND EXISTS (SELECT 1 FROM agents a WHERE a.id = j.agent_id AND (a.last_seen IS NULL OR a.last_seen < now() - interval '90 seconds'))));
 
 -- name: lease
 -- $1 = agent id, $2 = whether the agent has a free browser slot, $3 = whether it only has room for browser tests (its other slots are all

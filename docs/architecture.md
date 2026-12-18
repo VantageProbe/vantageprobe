@@ -61,7 +61,7 @@ sequenceDiagram
   C-->>G: accepted
 ```
 
-If the control plane is unreachable the agent keeps the result in its spool directory and retries, so an outage loses nothing.
+If the control plane is unreachable the agent keeps the results it already has in its spool directory and retries, so runs that were under way are not lost. Agents get their schedule from the control plane, so no new checks start during the outage: those runs are a gap in the data (see [Operations](operations.md)).
 
 ### Pages that update themselves
 

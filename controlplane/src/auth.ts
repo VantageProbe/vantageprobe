@@ -160,6 +160,8 @@ export async function authenticateUi(
       else {
         if (limited(basicSignIns, `basic:${req.ip}`, reply)) return null;
         who = await loginWithPassword(db, u, p);
+        // the limit is for wrong passwords: a script that signs in correctly on every call is not what it is guarding against
+        if (who) basicSignIns.refund(`basic:${req.ip}`);
       }
       // A password alone is not enough for someone with two-factor sign-in: scripts use API tokens.
       if (

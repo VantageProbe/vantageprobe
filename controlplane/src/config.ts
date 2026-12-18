@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 export type AuthMode = 'basic' | 'header';
 
 export interface Config {
@@ -5,6 +7,8 @@ export interface Config {
   databaseUrl: string;
   /** An owner connection used only to run migrations at start; when set, DATABASE_URL can be a least-privileged login role. */
   databaseAdminUrl: string;
+  /** The bundled stack: create the DATABASE_URL role (no ownership) from the owner connection at start, instead of by hand. */
+  provisionRuntimeRole: boolean;
   artifactDir: string;
   publicUrl: string;
   authMode: AuthMode;
@@ -47,6 +51,7 @@ export interface Config {
   /** Finished and expired jobs are deleted after this many days. Scheduling no longer reads job history, so this only bounds the table. */
   jobRetentionDays: number;
   /** Most connections the control plane opens to Postgres. */
+  dbStatementTimeoutMs: number; // 0 = no limit; otherwise a statement running longer than this is cancelled (runtime connections only, never migrations)
   dbPoolMax: number; // requests of one browser run that are stored (the waterfall), the rest are only counted
   artifactKeepPassedDays: number; // evidence of passing runs is dropped after this many days (failures keep ARTIFACT_RETENTION_DAYS)
   artifactMaxGb: number; // 0 = no cap; over it the oldest evidence is removed first
@@ -72,11 +77,22 @@ export interface Config {
   /** 64 hex characters (openssl rand -hex 32). Encrypts team secrets; without it the secret manager is off. */
   secretsKey: string;
   secretsLegacyRead: boolean; // read a secret saved before it was bound to its team (re-bound at start-up); off refuses the old form
+  /** Unwrap SECRETS_KEY_WRAPPED with a Vault/OpenBao transit key at start-up, so the master key is never stored in plain text. */
+  kmsUrl: string;
+  kmsKey: string; // transit key name
+  kmsMount: string; // transit mount path
+  kmsNamespace: string;
+  kmsToken: string; // read from SECRETS_KMS_TOKEN or the file named by SECRETS_KMS_TOKEN_FILE
+  secretsKeyWrapped: string; // e.g. vault:v1:...
   secretsKeyPrevious: string; // comma-separated old keys, tried for decryption and migrated to the current key at startup
   /** Bearer token for the all-teams /metrics endpoint. Empty = that endpoint is off (team tokens still work on /api/v1/org/metrics). */
   metricsToken: string;
   /** Requests per minute per API token, per agent or device, and per address for public pages. 0 = no limit. */
   /** Refuse to start (and report not ready) when row-level security is not active, instead of falling back to query filters alone. */
+  /** A URL the leader calls every DEADMAN_INTERVAL_SECONDS while the system is healthy (see deadman.ts). Empty = off. */
+  deadmanUrl: string;
+  deadmanIntervalSeconds: number;
+  deadmanMaxBacklogSeconds: number;
   rlsRequired: boolean;
   /** Audit events older than this many days are deleted. 0 (the default) keeps them forever. */
   auditRetentionDays: number;
@@ -109,6 +125,15 @@ export interface Config {
 }
 
 const env = process.env;
+const readTokenFile = (f: string | undefined): string => {
+  if (!f) return '';
+  try {
+    return fs.readFileSync(f, 'utf8').trim();
+  } catch {
+    return '';
+  }
+};
+
 const int = (v: string | undefined, d: number) => {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : d;
@@ -130,6 +155,7 @@ export function loadConfig(): Config {
     port: int(env.PORT, 8080),
     databaseUrl: env.DATABASE_URL ?? '',
     databaseAdminUrl: env.DATABASE_ADMIN_URL ?? '',
+    provisionRuntimeRole: /^(1|true|on|yes)$/i.test(env.PROVISION_RUNTIME_ROLE ?? ''),
     artifactDir: env.ARTIFACT_DIR ?? './artifacts',
     publicUrl: (env.PUBLIC_URL ?? '').replace(/\/$/, ''),
     authMode,
@@ -168,6 +194,7 @@ export function loadConfig(): Config {
     artifactRetentionDays: int(env.ARTIFACT_RETENTION_DAYS, 14),
     jobRetentionDays: int(env.JOB_RETENTION_DAYS, 1),
     dbPoolMax: Math.min(500, int(env.DB_POOL_MAX, 20)),
+    dbStatementTimeoutMs: Math.max(0, int(env.DB_STATEMENT_TIMEOUT_MS, 0)),
     maxRequestsPerRun: Math.min(20000, Math.max(100, int(env.MAX_REQUESTS_PER_RUN, 3000))),
     artifactKeepPassedDays: int(env.ARTIFACT_KEEP_PASSED_DAYS, 2),
     artifactMaxGb: intOrZero(env.ARTIFACT_MAX_GB, 0),
@@ -194,7 +221,16 @@ export function loadConfig(): Config {
     secretsKey: env.SECRETS_KEY ?? '',
     secretsLegacyRead: !/^(off|false|0|no)$/i.test(env.SECRETS_LEGACY_READ ?? ''),
     secretsKeyPrevious: env.SECRETS_KEY_PREVIOUS ?? '',
+    kmsUrl: env.SECRETS_KMS_URL ?? '',
+    kmsKey: env.SECRETS_KMS_KEY ?? '',
+    kmsMount: env.SECRETS_KMS_MOUNT || 'transit',
+    kmsNamespace: env.SECRETS_KMS_NAMESPACE ?? '',
+    kmsToken: readTokenFile(env.SECRETS_KMS_TOKEN_FILE) || (env.SECRETS_KMS_TOKEN ?? ''),
+    secretsKeyWrapped: env.SECRETS_KEY_WRAPPED ?? '',
     metricsToken: env.METRICS_TOKEN ?? '',
+    deadmanUrl: env.DEADMAN_URL ?? '',
+    deadmanIntervalSeconds: int(env.DEADMAN_INTERVAL_SECONDS, 60),
+    deadmanMaxBacklogSeconds: int(env.DEADMAN_MAX_BACKLOG_SECONDS, 600),
     rlsRequired: env.RLS_REQUIRED === 'true',
     auditRetentionDays: Math.max(0, Number(env.AUDIT_RETENTION_DAYS ?? 0) || 0),
     auditStreamUrl: (env.AUDIT_STREAM_URL ?? '').trim(),
@@ -222,6 +258,24 @@ export function loadConfig(): Config {
   return cfg;
 }
 
+/**
+ * What a production start should say out loud even though it runs: settings that are safe to leave off but that the people running
+ * a system they depend on usually want on. Warnings, not refusals; empty outside production.
+ */
+export function productionNotes(cfg: Config): string[] {
+  if (!cfg.production) return [];
+  const notes: string[] = [];
+  if (!cfg.auditStreamUrl)
+    notes.push(
+      'AUDIT_STREAM_URL is not set: the audit log is hash-chained, but without a copy kept somewhere else, someone with write access to the database can rewrite it and its chain together (docs/security.md).',
+    );
+  if (!cfg.databaseAdminUrl)
+    notes.push(
+      'DATABASE_ADMIN_URL is not set: the runtime database user also owns the schema. Set it to a separate migration user so the runtime user cannot change tables or policies (docs/operations.md).',
+    );
+  return notes;
+}
+
 export function validateConfig(cfg: Config): void {
   if (cfg.metricsToken && cfg.metricsToken.length < 16)
     throw new Error('METRICS_TOKEN must be at least 16 characters (openssl rand -hex 24)');
@@ -242,7 +296,32 @@ export function validateConfig(cfg: Config): void {
       throw new Error('SECRETS_KEY_PREVIOUS must be comma-separated 64-character hex keys');
   if (cfg.secretsKey && !/^[0-9a-fA-F]{64}$/.test(cfg.secretsKey))
     throw new Error('SECRETS_KEY must be 64 hex characters (openssl rand -hex 32)');
+  if (cfg.secretsKeyWrapped || cfg.kmsUrl) {
+    if (cfg.secretsKey)
+      throw new Error('set SECRETS_KEY or SECRETS_KEY_WRAPPED with SECRETS_KMS_*, not both');
+    if (!cfg.secretsKeyWrapped || !cfg.kmsUrl || !cfg.kmsKey || !cfg.kmsToken)
+      throw new Error(
+        'a wrapped secrets key needs SECRETS_KEY_WRAPPED, SECRETS_KMS_URL, SECRETS_KMS_KEY and SECRETS_KMS_TOKEN (or SECRETS_KMS_TOKEN_FILE)',
+      );
+    try {
+      new URL(cfg.kmsUrl);
+    } catch {
+      throw new Error('SECRETS_KMS_URL must be a URL such as https://vault.example.com:8200');
+    }
+  }
+  if (cfg.deadmanUrl) {
+    try {
+      const u = new URL(cfg.deadmanUrl);
+      if (!/^https?:$/.test(u.protocol)) throw new Error('scheme');
+    } catch {
+      throw new Error('DEADMAN_URL must be an http(s) URL, such as https://hc-ping.com/<uuid>');
+    }
+  }
   if (!cfg.databaseUrl) throw new Error('DATABASE_URL is required');
+  if (cfg.provisionRuntimeRole && !cfg.databaseAdminUrl)
+    throw new Error(
+      'PROVISION_RUNTIME_ROLE needs DATABASE_ADMIN_URL (the owner connection that creates the role)',
+    );
   if (cfg.auditStreamUrl) {
     // an audit stream that is set but cannot work must stop the start, not fail quietly for months
     let u: URL | null = null;

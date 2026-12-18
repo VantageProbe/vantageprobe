@@ -1,0 +1,1 @@
+The secrets master key can be kept wrapped by a Vault or OpenBao transit key (`SECRETS_KEY_WRAPPED` with `SECRETS_KMS_URL`, `SECRETS_KMS_KEY` and a token). It is unwrapped once at start and the control plane refuses to start if that fails.

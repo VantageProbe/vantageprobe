@@ -92,3 +92,34 @@ func TestDeniedDestinations(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedTargetsOnly(t *testing.T) {
+	ctx := context.Background()
+	if refuseNotAllowed(ctx, Check{Type: "http", Target: "http://203.0.113.9/"}, guardProbe(nil, false, nil)) != nil {
+		t.Error("nothing is refused while the list is not set")
+	}
+	p := guardProbe(map[string]string{"AGENT_ALLOW_TARGETS": "10.0.0.0/8, 192.0.2.7, *.example.test, Exact.example.org"}, false, nil)
+	for target, refused := range map[string]bool{
+		"http://10.4.5.6/":              false,
+		"192.0.2.7:443":                 false,
+		"192.0.2.8:443":                 true,
+		"https://203.0.113.9/":          true,
+		"https://a.b.example.test/x":    false,
+		"https://EXACT.example.org/":    false,
+		"[2001:db8::1]:80":              true,
+		"https://unresolvable.invalid/": false, // cannot be reached, so the check reports the lookup itself
+	} {
+		if got := refuseNotAllowed(ctx, Check{Type: "http", Target: target}, p) != nil; got != refused {
+			t.Errorf("%s: refused=%v want %v", target, got, refused)
+		}
+	}
+	names := []string{"*.example.test", "exact.example.org"}
+	for host, want := range map[string]bool{"a.example.test": true, "example.test": false, "notexample.test": false, "EXACT.example.org": true, "x.exact.example.org": false} {
+		if nameAllowed(host, names) != want {
+			t.Errorf("nameAllowed(%s) want %v", host, want)
+		}
+	}
+	if refuseNotAllowed(ctx, Check{Type: "browser", Target: "http://203.0.113.9/"}, p) != nil {
+		t.Error("types with no host target are not looked at")
+	}
+}

@@ -381,8 +381,8 @@ export function registerScim(root: FastifyInstance, db: Db): void {
         externalid: 'external_id',
         'emails.value': 'lower(email)',
       });
-      const start = Math.max(1, Number(q.startIndex) || 1),
-        count = Math.min(200, Math.max(0, Number(q.count ?? 100) || 0));
+      const start = Math.min(1_000_000_000, Math.max(1, Math.floor(Number(q.startIndex)) || 1)),
+        count = Math.min(200, Math.max(0, Math.floor(Number(q.count ?? 100)) || 0));
       const where = f
         ? `WHERE ${f.col} = ${f.col.startsWith('lower') ? 'lower($1)' : '$1'} AND NOT superadmin`
         : 'WHERE NOT superadmin';
@@ -603,8 +603,8 @@ export function registerScim(root: FastifyInstance, db: Db): void {
       ).rows;
       let all = orgs.map((o) => ({ o, r: o.role as string }));
       if (f) all = all.filter((x) => gid(x.o.slug, x.r) === f.val);
-      const start = Math.max(1, Number(q.startIndex) || 1),
-        count = Math.min(200, Math.max(0, Number(q.count ?? 100) || 0));
+      const start = Math.min(1_000_000_000, Math.max(1, Math.floor(Number(q.startIndex)) || 1)),
+        count = Math.min(200, Math.max(0, Math.floor(Number(q.count ?? 100)) || 0));
       const page = all.slice(start - 1, start - 1 + count);
       return send(reply, 200, {
         schemas: [LIST],

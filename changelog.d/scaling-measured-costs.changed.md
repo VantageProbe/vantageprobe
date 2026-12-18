@@ -1,0 +1,1 @@
+The scaling guide now says what a result costs, measured: database round trips and time per result, ingest per replica, and how much disk a browser run with 500 requests takes (about 36 MB a day per check run every 5 minutes), with the settings that bring it down.

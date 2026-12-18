@@ -17,6 +17,12 @@ Sign in as {{ default "admin" .Values.config.ADMIN_USER }} with the password you
 Check that it is ready (the database and the evidence store both answer):
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}
 {{- end }}
+{{- if and .Values.controlplane.enabled (contains "uniquelocal" (toString (default "" .Values.config.TRUSTED_PROXIES))) }}
+
+NOTE: config.TRUSTED_PROXIES trusts X-Forwarded-For from every private address, so any pod that can reach the
+control plane can choose the client address that rate limits and the audit log record. Set it to your ingress
+controller's pod CIDR, or turn on networkPolicy.enabled and allow only the ingress controller to connect.
+{{- end }}
 {{- if and .Values.controlplane.enabled (not .Values.existingSecret) (not .Values.secrets.SECRETS_KEY) }}
 
 NOTE: secrets.SECRETS_KEY is not set, so the secret manager is off. Set it (openssl rand -hex 32) before

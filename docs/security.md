@@ -79,6 +79,7 @@ The agent runs other people's web pages in Chromium, so the container is built t
 ## Hardening for a deployment
 
 - Terminate TLS in front of the control plane, set `PUBLIC_URL`, and keep PostgreSQL and the evidence store off the public network.
+- To keep the master key out of environment files and backups, wrap it with a Vault or OpenBao transit key: `openssl rand 32 | base64` gives a key, `vault write transit/encrypt/vantageprobe plaintext=<that>` wraps it, and you set `SECRETS_KEY_WRAPPED` (the `vault:v1:...` text) with `SECRETS_KMS_URL`, `SECRETS_KMS_KEY` and a token that may only decrypt with that key. The control plane unwraps it once at start and fails to start if it cannot. Cloud key services (AWS, Google, Azure) are not built in; use Vault or OpenBao in front of them if you need one.
 - Set `SECRETS_KEY` explicitly and back it up with the database; use single sign-on (so your identity provider enforces multi-factor) or have people turn on two-factor sign-in.
 - Run agents as shown in [The agent container](#the-agent-container): an ordinary user, `NET_RAW` only, the agent's seccomp profile so Chromium keeps its sandbox. The Linux package's service unit already restricts the endpoint agent.
 - Run agents in the networks you want to test from, not on the control plane host, and keep the default of refusing loopback targets.

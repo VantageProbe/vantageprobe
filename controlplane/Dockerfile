@@ -3,7 +3,7 @@ FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27
 WORKDIR /app
 COPY controlplane/package.json controlplane/package-lock.json ./
 RUN npm ci
-COPY controlplane/tsconfig.json controlplane/queries.sql ./
+COPY controlplane/tsconfig.json controlplane/queries.sql controlplane/result.schema.json ./
 COPY controlplane/src ./src
 COPY controlplane/test ./test
 RUN npx tsc -p . && npm prune --omit=dev
@@ -26,7 +26,7 @@ ENV NODE_USE_ENV_PROXY=1 NODE_ENV=production PORT=8080 ARTIFACT_DIR=/artifacts T
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY controlplane/package.json controlplane/queries.sql ./
+COPY controlplane/package.json controlplane/queries.sql controlplane/result.schema.json ./
 COPY --chmod=0755 controlplane/docker-entrypoint.sh ./
 COPY controlplane/migrations ./migrations
 COPY controlplane/demo-assets ./demo-assets

@@ -47,6 +47,14 @@ It refuses a database whose name does not contain `bench` or `scale`. It reports
 with `--assert` it fails when one exceeds a limit; CI runs it that way against a generated fleet on every change. Results depend on your hardware, so run
 it on yours before sizing.
 
+## What a result costs
+
+Measured with `deploy/ingest-bench.mjs` and `pg_stat_statements` on a 4-core virtual machine that also ran Postgres and the simulated agents (so these are floors for a real server, not a ceiling), against a database holding 800,000 runs:
+
+- **A plain result** (a check with no browser) takes about 25 round trips to Postgres and about 3 ms of database time. One replica accepted about 200 results a second with 100 agents posting nonstop, which is 12,000 checks a minute. The database used well under one core; the control plane process was the limit, and half its time went to writing to the database socket. Batched results (`--batch`) and more replicas move that ceiling, and the cost of each round trip is much smaller on a normal Linux host than on a sandboxed one.
+- **A browser result with 500 requests** writes 500 rows to `run_requests`, about 9 ms of database time, and about 250 bytes a row with its indexes, so about 125 KB of database per run. A browser check every 5 minutes is 288 runs a day, so **about 36 MB a day per check**, and at the default 90 days of retention that is about 3 GB a check, or about 300 GB for 100 of them. If that is more than you want to keep, lower `MAX_REQUESTS_PER_RUN`, shorten `RUN_RETENTION_DAYS`, or run browser checks less often. Whole months are dropped as partitions, so the cost of old data is disk, not delete time.
+- **Alert evaluation** reads at most the last few results of a check (and, for a rule that needs a quorum, one row per agent over the last few intervals: under 1 ms for 14 agents, growing in step with the agents on that check). A baseline rule's two-week history is computed once and kept for `BASELINE_CACHE_SECONDS`, not on every result.
+
 ## Several replicas on one database
 
 `deploy/ingest-bench.mjs --replicas N` starts N real control plane processes (the same `server.js` a deployment runs) on one database and spreads simulated agents across them, each sending compressed batches of 10 results, and reports results per second and errors. Use it to check that replicas cooperate (leader election, batches, job notifications across
@@ -63,3 +71,6 @@ processes) and to find the ceiling of your own hardware, with Postgres on its ow
   the question to a check or a group makes it proportionally cheaper (p95 of one check over 30 days took about 1.5 s on the same machine). Visitor
   questions read the raw page views: LCP p75 by page over 7 days took about 2 s with 2 million views.
 - Rate limits and the custom-domain map for status pages are kept in memory per replica, so replicas can disagree briefly.
+- The audit log is one hash chain, so writes take turns: each event is committed under a database lock. Measured on a small test machine, 2,000
+  events written at once took 1.5 s (about 1,400 a second), far more than people and API scripts change settings. A bulk import of a thousand
+  checks adds about a second of audit writing. If a script ever outpaces that, events wait their turn rather than fail.

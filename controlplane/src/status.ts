@@ -1,3 +1,5 @@
+import { deadman } from './deadman';
+import { resultViolations } from './contract';
 import type { Config } from './config';
 import type { Db } from './db';
 import { evidenceFor } from './evidence';
@@ -133,6 +135,19 @@ export async function selfMetrics(db: Db, cfg: Config): Promise<string> {
     'counter',
     Object.entries(counts).map(([c, n]) => `vantageprobe_http_requests_total{code="${c}"} ${n}`),
   );
+  g(
+    'vantageprobe_result_contract_violations_total',
+    'Agent results that did not match result.schema.json (still handled). Non-zero after an upgrade means agent and control plane disagree.',
+    'counter',
+    [`vantageprobe_result_contract_violations_total ${resultViolations()}`],
+  );
+  if (cfg.deadmanUrl)
+    g(
+      'vantageprobe_deadman_last_ok_timestamp_seconds',
+      'When the dead-man call last succeeded (0 = never). Calls are withheld while the database is down or a job has waited too long for an agent.',
+      'gauge',
+      [`vantageprobe_deadman_last_ok_timestamp_seconds ${deadman.lastOk}`],
+    );
   g('vantageprobe_http_rate_limited_total', 'Requests answered with 429.', 'counter', [
     `vantageprobe_http_rate_limited_total ${limited429}`,
   ]);

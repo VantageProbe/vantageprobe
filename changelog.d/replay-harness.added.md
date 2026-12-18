@@ -1,0 +1,1 @@
+A replay harness (`controlplane/src/replay.ts`, `deploy/replay.mjs`) runs alert detectors over a check's history and scores them against real incidents, with a changepoint detector to compare against the usual-range rule. It is a tool for judging detectors; nothing alerts from it yet.

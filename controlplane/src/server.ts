@@ -2,8 +2,8 @@ import { rotateSecrets } from './secrets';
 import { startLeader } from './leader';
 import { startAuditStream } from './audit';
 import { objectClient } from './evidence';
-import { loadConfig, validateConfig, type Config } from './config';
-import { connect, detectRls, migrate, type Db } from './db';
+import { loadConfig, productionNotes, validateConfig, type Config } from './config';
+import { connect, detectRls, migrate, provisionRuntimeRole, type Db } from './db';
 import { buildApp } from './app';
 import { makeMailer } from './mailer';
 import { startLoops } from './scheduler';
@@ -18,6 +18,7 @@ import { systemDns } from './ipinfo';
 import { ensureInitialAdmin, firstRunNotice } from './firstrun';
 import { loadServerSettings } from './serversettings';
 import { isFreshInstall, setUpSelfMonitoring, loadSelfRum, isLoopback } from './selfmonitor';
+import { resolveSecretsKey } from './kms';
 import { ensureBootstrapToken, ensureSecretsKey } from './keyfile';
 import { configureOutbound } from './destinations';
 
@@ -115,6 +116,7 @@ export async function bootstrap(db: Db, cfg: Config): Promise<void> {
     throw new Error(
       `VANTAGEPROBE_ENV=production: PUBLIC_URL is ${cfg.publicUrl}, so passwords and agent tokens would cross the network in clear text. Use an https:// address behind a TLS proxy (docs/security.md)`,
     );
+  for (const n of productionNotes(cfg)) console.warn(`VANTAGEPROBE_ENV=production: ${n}`);
   // decided before the first administrator is made: a database with a user in it is not new
   const fresh = cfg.selfMonitor && cfg.publicUrl && (await isFreshInstall(db));
   const first = await ensureInitialAdmin(db, cfg);
@@ -163,11 +165,20 @@ async function main() {
   // With DATABASE_ADMIN_URL the schema owner runs the migrations on its own short-lived connection, and everything else uses
   // DATABASE_URL, which can then be a role that owns nothing (docs/operations.md, "Running as a least-privileged role").
   const admin = cfg.databaseAdminUrl ? connect(cfg.databaseAdminUrl, 2) : null;
-  const db = connect(cfg.databaseUrl, cfg.dbPoolMax);
+  const db = connect(cfg.databaseUrl, cfg.dbPoolMax, cfg.dbStatementTimeoutMs);
+  // The bundled stack: the runtime login role does not exist the first time, so DATABASE_URL cannot connect until it is made. Make it first,
+  // over the owner connection (the migrations below create the group roles it is granted, so they run first).
+  let provisioned = false;
   for (let i = 0; ; i++) {
     try {
       const applied = await migrate(admin ?? db);
       if (applied.length) console.log('applied migrations:', applied.join(', '));
+      if (admin && cfg.provisionRuntimeRole && !provisioned) {
+        console.log(
+          `database: runtime role ${await provisionRuntimeRole(admin, cfg.databaseUrl)} is ready (it owns nothing; the owner connection is used only for migrations)`,
+        );
+        provisioned = true;
+      }
       break;
     } catch (e) {
       if ((e as { code?: string }).code === '28P01')
@@ -198,6 +209,8 @@ async function main() {
   }
   const tok = ensureBootstrapToken(cfg);
   if (tok.message) console.log(`bootstrap agent: ${tok.message}`);
+  if ((await resolveSecretsKey(cfg)).used)
+    console.log('secrets: master key unwrapped by the key service');
   const key = await ensureSecretsKey(db, cfg);
   if (key.message)
     (key.source === 'generated' || key.source === 'file' ? console.log : console.warn)(

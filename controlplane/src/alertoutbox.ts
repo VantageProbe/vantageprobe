@@ -3,6 +3,7 @@ import type { Config } from './config';
 import type { Mailer } from './mailer';
 import { deliver, type AlertEvent, type Channel } from './notify';
 import type { FetchLike } from './alerts';
+import { outboundFetch } from './destinations';
 
 /** Anything with a query method: the pool, or one connection inside a transaction. */
 interface Queryable {
@@ -93,7 +94,8 @@ interface Row {
 export interface Sender {
   db: Db;
   cfg: Config;
-  fetch: FetchLike;
+  /** Without one, the guarded outbound fetch is used (what production runs with: the server builds no fetch of its own). */
+  fetch?: FetchLike;
   mail?: Mailer;
 }
 
@@ -137,7 +139,7 @@ export async function attempt(s: Sender, id: string): Promise<Told & { final: bo
   const r = await deliver(
     s.db,
     s.cfg,
-    s.fetch,
+    s.fetch ?? (outboundFetch as unknown as FetchLike),
     s.mail,
     { ...row.channel, org_id: row.org_id },
     row.event,

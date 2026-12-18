@@ -1,0 +1,1 @@
+A job leased to an agent that stops checking in is now freed after about 90 seconds, instead of after its whole timeout plus a minute. Until then that agent's other browser checks stayed blocked. A result that arrives later is still accepted.

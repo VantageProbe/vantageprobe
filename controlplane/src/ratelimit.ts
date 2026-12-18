@@ -32,6 +32,11 @@ export class RateLimiter {
       for (const [k, v] of this.buckets) if (t - v.at > 600_000) this.buckets.delete(k);
     return { ok, retryAfter: ok ? 0 : Math.max(1, Math.ceil((1 - b.tokens) / rate / 1000)) };
   }
+  /** Puts back the token a call took, for a call that turned out not to be what the limit is for (a sign-in that was right). */
+  refund(key: string): void {
+    const b = this.buckets.get(key);
+    if (b) b.tokens = Math.min(this.perMinute, b.tokens + 1);
+  }
   get size(): number {
     return this.buckets.size;
   }

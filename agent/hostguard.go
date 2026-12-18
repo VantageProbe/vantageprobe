@@ -95,7 +95,14 @@ func deniedNets(p netProbe) []*net.IPNet {
 			out = append(out, n)
 		}
 	}
-	for _, f := range strings.Split(p.getenv("AGENT_DENY_TARGETS"), ",") {
+	out = append(out, parseNets(p.getenv("AGENT_DENY_TARGETS"))...)
+	return out
+}
+
+// parseNets reads a comma separated list of CIDR ranges and single addresses; anything else is skipped.
+func parseNets(list string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, f := range strings.Split(list, ",") {
 		f = strings.TrimSpace(f)
 		if f == "" {
 			continue
@@ -153,6 +160,76 @@ func refuseDenied(ctx context.Context, c Check, p netProbe) error {
 	}
 	if a, n := deniedTarget(ctx, c.Target, deniedNets(p)); a != "" {
 		return fmt.Errorf("the target %q resolves to %s, which is in %s: this agent refuses checks to that range (AGENT_ALLOW_LINK_LOCAL, AGENT_DENY_TARGETS)", c.Target, a, n)
+	}
+	return nil
+}
+
+// AGENT_ALLOW_TARGETS turns the guard around for an agent that sits in a sensitive network: when it is set, a check may only reach what
+// it lists, a comma separated mix of CIDR ranges, addresses, host names (example.com) and host name suffixes (*.example.com). A target
+// passes if its name matches a listed name, or if every address it resolves to is inside a listed range. Everything else is refused. The
+// same limits as the deny list apply (looked at when the check starts; a redirect is not caught), so it complements an egress firewall.
+func allowedTargets(p netProbe) (nets []*net.IPNet, names []string, on bool) {
+	list := strings.TrimSpace(p.getenv("AGENT_ALLOW_TARGETS"))
+	if list == "" {
+		return nil, nil, false
+	}
+	nets = parseNets(list)
+	for _, f := range strings.Split(list, ",") {
+		f = strings.ToLower(strings.TrimSpace(f))
+		if f == "" || strings.Contains(f, "/") || net.ParseIP(f) != nil {
+			continue
+		}
+		names = append(names, f)
+	}
+	return nets, names, true
+}
+
+func nameAllowed(host string, names []string) bool {
+	h := strings.ToLower(host)
+	for _, n := range names {
+		if h == n || (strings.HasPrefix(n, "*.") && strings.HasSuffix(h, n[1:])) {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseNotAllowed is the error for a check aimed outside AGENT_ALLOW_TARGETS, or nil when the list is not set.
+func refuseNotAllowed(ctx context.Context, c Check, p netProbe) error {
+	nets, names, on := allowedTargets(p)
+	if !on || typesWithoutHostTarget[c.Type] {
+		return nil
+	}
+	h := targetHost(c.Target)
+	if h == "" || nameAllowed(h, names) {
+		return nil
+	}
+	var ips []net.IP
+	if ip := net.ParseIP(h); ip != nil {
+		ips = []net.IP{ip}
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupIPAddr(lctx, h)
+		if err != nil {
+			// Not resolvable here, so nothing can be reached by it; the check will report the lookup failure itself.
+			return nil
+		}
+		for _, a := range addrs {
+			ips = append(ips, a.IP)
+		}
+	}
+	for _, ip := range ips {
+		ok := false
+		for _, n := range nets {
+			if n.Contains(ip) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("the target %q resolves to %s, which is not in this agent's AGENT_ALLOW_TARGETS: the agent only runs checks to the destinations that list names", c.Target, ip)
+		}
 	}
 	return nil
 }

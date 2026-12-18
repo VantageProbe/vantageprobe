@@ -1,0 +1,1 @@
+The bundled Compose stack now runs the control plane as a least-privileged database role (`vantageprobe_rt`) that owns nothing, and uses the owner only for migrations. The role is created at start and an existing install switches over by itself; set `DB_ROLE_SPLIT=off` to keep the old single-role setup.

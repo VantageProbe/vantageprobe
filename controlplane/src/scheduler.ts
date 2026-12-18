@@ -1,3 +1,4 @@
+import { deadmanTick } from './deadman';
 import { sweepFrames } from './framestore';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -234,6 +235,14 @@ export function startLoops(
       safe('expire', () => expireTick(db)),
       5000,
     ),
+    ...(cfg.deadmanUrl
+      ? [
+          setInterval(
+            safe('deadman', () => deadmanTick(db, cfg)),
+            cfg.deadmanIntervalSeconds * 1000,
+          ),
+        ]
+      : []),
     setInterval(
       safe('paused-alerts', () => resolvePausedChecks(db)),
       15_000,
@@ -257,7 +266,7 @@ export function startLoops(
               outboxTick({
                 db: deps.db,
                 cfg: deps.cfg,
-                fetch: deps.fetch as never,
+                fetch: deps.fetch as never, // undefined in production: the outbox then uses the guarded outbound fetch
                 mail: deps.mail,
               }),
             ),

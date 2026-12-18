@@ -224,6 +224,26 @@ describe('storage: rollups, evidence policy, cap', () => {
     assertHas(body, 'h2', 'Storage');
     assert.match(body, /Hourly rollups/);
   });
+  it('does not count the "no agent is reporting" stand-in as a failed run in the rollup', async () => {
+    await ctx.db.query(`DELETE FROM run_rollups_daily; DELETE FROM run_rollups; DELETE FROM runs`);
+    await runCheck(ctx, 'site', { duration_ms: 100 });
+    await runCheck(ctx, 'site', { duration_ms: 120 });
+    await runCheck(ctx, 'site', { status: 'failed', error: 'No agent has reported for 9 minutes' });
+    await ctx.db.query(
+      `UPDATE runs SET ts = date_trunc('hour', now()) - interval '10 days' + interval '5 minutes'`,
+    );
+    await ctx.db.query(`UPDATE runs SET suite = 'agent-silent' WHERE status = 'failed'`);
+    await rollupTick(ctx.db);
+    const r = (
+      await ctx.db.query(`SELECT runs, passed FROM run_rollups WHERE check_id = $1`, [checkId])
+    ).rows;
+    assert.deepEqual(
+      r.map((x) => [x.runs, x.passed]),
+      [[2, 2]],
+      'an agent being silent is not the site failing',
+    );
+  });
+
   it('reads a true p95 of a day from run summaries, merges hours exactly, and backfills older rows', async () => {
     await ctx.db.query(`DELETE FROM run_rollups_daily; DELETE FROM run_rollups; DELETE FROM runs`);
     // 100 passed runs over two hours of one old day: durations 10..1000 ms in steps of 10, so the true p95 (rank 0.95*99) is 960 + 0.05*10

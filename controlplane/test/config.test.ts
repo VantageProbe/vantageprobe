@@ -1,6 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseUrlFor, loadConfig, validateConfig } from '../src/config';
+import { baseUrlFor, loadConfig, productionNotes, validateConfig } from '../src/config';
 import { teamRolesFromGroups } from '../src/auth';
 import { testConfig } from './helpers';
 
@@ -19,6 +19,23 @@ describe('config', () => {
       validateConfig(testConfig({ ...header, production: true, teamGroupPrefix: 'vp-' })),
     );
     assert.equal(loadConfig().production, false);
+  });
+  it('production mode says out loud what is left off, and says nothing elsewhere', () => {
+    assert.deepEqual(productionNotes(testConfig({ production: false })), []);
+    const bare = productionNotes(testConfig({ production: true }));
+    assert.equal(bare.length, 2);
+    assert.match(bare.join(' '), /AUDIT_STREAM_URL/);
+    assert.match(bare.join(' '), /DATABASE_ADMIN_URL/);
+    assert.deepEqual(
+      productionNotes(
+        testConfig({
+          production: true,
+          auditStreamUrl: 'https://siem.example.com/in',
+          databaseAdminUrl: 'postgresql://admin@db/vp',
+        }),
+      ),
+      [],
+    );
   });
   it('refuses header sign-on without a proxy secret', () => {
     assert.throws(
@@ -126,6 +143,9 @@ describe('loadConfig reads the environment', () => {
     const c = withEnv({});
     assert.deepEqual([c.jobRetentionDays, c.dbPoolMax], [1, 20]);
     assert.equal(withEnv({ DB_POOL_MAX: '100000' }).dbPoolMax, 500);
+    assert.equal(withEnv({}).dbStatementTimeoutMs, 0, 'no statement limit unless asked for');
+    assert.equal(withEnv({ DB_STATEMENT_TIMEOUT_MS: '30000' }).dbStatementTimeoutMs, 30000);
+    assert.equal(withEnv({ DB_STATEMENT_TIMEOUT_MS: '-5' }).dbStatementTimeoutMs, 0);
     assert.equal(withEnv({ JOB_RETENTION_DAYS: '14', DB_POOL_MAX: '60' }).jobRetentionDays, 14);
   });
 

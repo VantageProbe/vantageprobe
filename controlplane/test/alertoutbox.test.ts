@@ -79,6 +79,21 @@ describe('the alert outbox', () => {
     assert.ok(s.rows[0].last_notified, 'reminders can follow now');
   });
 
+  it('retries with the real outbound fetch when the server was built without one (as in production)', async () => {
+    answer = 503;
+    await runCheck(ctx, 'shop', { status: 'failed', error: 'boom' });
+    await due();
+    // the worker as scheduler.ts builds it in production: no fetch given
+    await outboxTick({ db: ctx.db, cfg: ctx.cfg });
+    const r = (await rows())[0];
+    assert.equal(r.attempts, 2, 'the retry was made');
+    assert.doesNotMatch(
+      String(r.last_error),
+      /not a function|undefined/,
+      'it failed because the receiver is unreachable, not because nothing was wired to send',
+    );
+  });
+
   it('is sent by the worker when the process died between the state change and the send', async () => {
     // what is left behind when the claim committed and the process stopped before delivering
     answer = 200;

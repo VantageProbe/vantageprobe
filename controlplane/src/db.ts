@@ -142,8 +142,19 @@ export class ScopedPool extends Pool {
 
 export type Db = ScopedPool;
 
-export function connect(url: string, max = 20): ScopedPool {
-  const pool = new ScopedPool({ connectionString: url, max });
+/**
+ * `statementTimeoutMs` (DB_STATEMENT_TIMEOUT_MS, off by default) cancels any one statement that runs longer. Connections are probed with TCP
+ * keep-alive so one a firewall dropped silently is noticed, and a request waits at most 15 s for a free connection instead of for ever.
+ */
+export function connect(url: string, max = 20, statementTimeoutMs = 0): ScopedPool {
+  const pool = new ScopedPool({
+    connectionString: url,
+    max,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+    connectionTimeoutMillis: 15_000,
+    ...(statementTimeoutMs > 0 ? { statement_timeout: statementTimeoutMs } : {}),
+  });
   // An idle client that loses its connection (Postgres restart, failover, a proxy timing it out)
   // makes the pool
   // emit 'error'. Unhandled, that crashes the process; handled, the pool drops the client and
@@ -197,6 +208,30 @@ export async function migrate(pool: ScopedPool): Promise<string[]> {
       'row-level security is not active: team isolation relies on query filters only (see migration 011)',
     );
   return applied;
+}
+
+/**
+ * Creates (or re-syncs the password of) the login role the control plane runs as, from the user and password in DATABASE_URL, and grants it
+ * the two runtime group roles. Runs on the owner connection after the migrations, so the bundled stack can run least-privileged with nothing
+ * to set up by hand (docs/operations.md). Idempotent, and the password is never logged.
+ */
+export async function provisionRuntimeRole(admin: Pool, runtimeUrl: string): Promise<string> {
+  const u = new URL(runtimeUrl);
+  const name = decodeURIComponent(u.username);
+  const password = decodeURIComponent(u.password);
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name))
+    throw new Error('the runtime database user name must be lower-case letters, digits and _');
+  if (!password) throw new Error('the runtime database user needs a password in DATABASE_URL');
+  // The statements are written by Postgres's format(), which quotes the name and the password; nothing is spliced into SQL here.
+  const stmts = await admin.query(
+    `SELECT format(CASE WHEN EXISTS (SELECT FROM pg_roles WHERE rolname = $1::text) THEN 'ALTER ROLE %I LOGIN PASSWORD %L' ELSE 'CREATE ROLE %I LOGIN PASSWORD %L' END, $1::text, $2::text) AS q
+     UNION ALL SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), $1::text)
+     UNION ALL SELECT format('GRANT vantageprobe_system TO %I', $1::text)
+     UNION ALL SELECT format('GRANT vantageprobe_app TO %I WITH INHERIT FALSE, SET TRUE', $1::text)`,
+    [name, password],
+  );
+  for (const r of stmts.rows) await admin.query(r.q);
+  return name;
 }
 
 /** Looks at this pool's connection and records whether row-level security is active for it (a pool that did not run the migrations calls this itself). */

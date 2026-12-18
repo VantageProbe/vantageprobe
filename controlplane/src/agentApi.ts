@@ -532,9 +532,16 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
         }
       };
 
+      /** A job id is digits and nothing else ("1e3", "0x10" and "1.5" are not ids). */
+      const plainJobId = (req: FastifyRequest): number | null => {
+        const raw = (req.params as { jobId: string }).jobId;
+        return /^[1-9][0-9]{0,15}$/.test(raw) ? Number(raw) : null;
+      };
+
       api.post('/results/:jobId/artifacts', async (req, reply) => {
         const agent = req.agent!;
-        const jobId = Number((req.params as { jobId: string }).jobId);
+        const jobId = plainJobId(req);
+        if (jobId === null) return reply.code(400).send({ error: 'jobId is a number' });
         const uid = `job-${jobId}`;
         const run = await db.query('SELECT 1 FROM runs WHERE uid = $1 AND agent_uuid = $2', [
           uid,
@@ -587,7 +594,12 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
       // Evidence straight to the object store: the agent asks which links to use (`plan`), uploads each file to its link, then says it is done.
       // An agent or a control plane that does not know this uses the upload above.
       const ownRun = async (req: FastifyRequest, reply: FastifyReply) => {
-        const uid = `job-${Number((req.params as { jobId: string }).jobId)}`;
+        const id = plainJobId(req);
+        if (id === null) {
+          reply.code(400).send({ error: 'jobId is a number' });
+          return null;
+        }
+        const uid = `job-${id}`;
         const run = await db.query('SELECT 1 FROM runs WHERE uid = $1 AND agent_uuid = $2', [
           uid,
           req.agent!.id,

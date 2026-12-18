@@ -646,3 +646,49 @@ export function compareNothingPage(u: User, a: RunRow, checkName: string): strin
     <p><a href="/runs/${encodeURIComponent(a.uid)}">Back to the run</a></p></div>`,
   );
 }
+
+export interface RequestLite {
+  method: string | null;
+  url: string | null;
+  status: number | null;
+}
+
+const reqKey = (r: RequestLite): string => {
+  let u = r.url ?? '';
+  try {
+    const x = new URL(u);
+    u = x.origin + x.pathname; // a query string (ids, timestamps) differs on every run
+  } catch {
+    u = u.split(/[?#]/)[0];
+  }
+  return `${(r.method ?? 'GET').toUpperCase()} ${u}`;
+};
+const failing = (s: number | null) => s === null || s === 0 || s >= 400;
+
+/**
+ * The requests that fail in this run but worked in the last good one (or were not made then), as short lines. A page makes the same requests
+ * every time, so these are the ones that explain a failure. Requests the failed run never got to make are not reported: it stopped early.
+ */
+export function diffRequests(failed: RequestLite[], good: RequestLite[], max = 3): string[] {
+  const before = new Map<string, number | null>();
+  for (const r of good)
+    if (!before.has(reqKey(r)) || !failing(r.status)) before.set(reqKey(r), r.status);
+  const seen = new Set<string>();
+  const out: { key: string; line: string }[] = [];
+  for (const r of failed) {
+    if (!failing(r.status)) continue;
+    const k = reqKey(r);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    if (before.has(k) && failing(before.get(k) ?? null)) continue; // it failed in the good run too: not what changed
+    const was = before.has(k) ? `${before.get(k)}` : 'not made';
+    out.push({
+      key: k,
+      line: `${k} answered ${r.status || 'with no response'} (last good run: ${was})`,
+    });
+  }
+  const lines = out.slice(0, max).map((o) => o.line);
+  if (out.length > max)
+    lines.push(`and ${out.length - max} more requests that failed now and not before`);
+  return lines;
+}

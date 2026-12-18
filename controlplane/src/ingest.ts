@@ -1,3 +1,4 @@
+import { checkResultShape } from './contract';
 import { dropFrames } from './framestore';
 import { recordHist } from './promhist';
 import { MAX_REQUEST_SPANS, type OtlpRequest } from './otlp';
@@ -172,10 +173,26 @@ export async function ingestResult(
 ): Promise<{ uid: string }> {
   const { db } = deps;
   if (!body || typeof body !== 'object') throw new HttpError(400, 'a result is a JSON object');
+  checkResultShape(body);
   if (!Number.isInteger(body.job_id)) throw new HttpError(400, 'job_id required');
   if (body.status !== 'passed' && body.status !== 'failed')
     throw new HttpError(400, 'status must be passed or failed');
-  const reported = new Date(body.started_at);
+  // The agent is trusted with its own results, not with their shape: a wrong type is refused here (400, the agent drops it) rather than
+  // reaching the database as a 500 that the agent would retry for ever.
+  if (
+    body.duration_ms != null &&
+    !(
+      typeof body.duration_ms === 'number' &&
+      body.duration_ms >= 0 &&
+      body.duration_ms <= 86_400_000
+    )
+  )
+    throw new HttpError(400, 'duration_ms must be a number of milliseconds');
+  if (body.error != null && typeof body.error !== 'string')
+    throw new HttpError(400, 'error must be text');
+  if (body.requests != null && !Array.isArray(body.requests))
+    throw new HttpError(400, 'requests must be a list');
+  const reported = new Date(typeof body.started_at === 'string' ? body.started_at : NaN);
   if (Number.isNaN(reported.getTime()))
     throw new HttpError(400, 'started_at must be an ISO timestamp');
 

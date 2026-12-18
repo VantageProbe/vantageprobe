@@ -65,6 +65,7 @@ async function rollupHours(db: Db, from: Date | null, to: Date | null): Promise<
        SELECT c.org_id, r.check_id, r.agent_uuid, date_trunc('hour', r.ts) AS hour, r.status, r.retry, r.duration_ms
        FROM runs r JOIN checks c ON c.id = r.check_id
        WHERE r.check_id IS NOT NULL AND r.agent_uuid IS NOT NULL AND NOT COALESCE(r.maintenance, false) AND NOT COALESCE(r.manual, false)
+         AND r.suite IS DISTINCT FROM 'agent-silent' -- the stand-in failure for "no agent is reporting" is not a run: sla.ts and slo.ts leave it out too
          AND r.ts < COALESCE($2::timestamptz, date_trunc('hour', now())) AND r.ts >= COALESCE($1::timestamptz, '-infinity')
      ), sk AS (
        SELECT check_id, agent_uuid, hour, jsonb_object_agg(k::text, n) AS s FROM (

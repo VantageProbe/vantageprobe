@@ -29,9 +29,20 @@ Rules for whatever sits between the control plane and Postgres:
 - **Writes go to the primary.** A read replica address will refuse the control plane's writes.
 - Connection limit: each replica uses up to 20 connections (the leader holds one of them for its lock).
 
+## Knowing when VantageProbe itself is down
+
+Alerts from inside cannot tell you the control plane is dead. Two things watch it from outside:
+
+- **A dead-man's switch.** Set `DEADMAN_URL` to the ping address from a service such as healthchecks.io, Better Stack or Cronitor, and tell that service to alert you when no call has arrived for a few minutes. The leader calls it every minute while the database answers and no job has waited more than ten minutes for an agent. When the scheduler stops, the database is gone, or no agent is picking up work, the calls stop and the outside service tells you. Only the leader calls, so a cluster with no leader is silent too. `vantageprobe_deadman_last_ok_timestamp_seconds` shows the last success.
+- **Prometheus rules.** `deploy/prometheus-alerts.yml` covers a replica not answering, no leader, several leaders and a job backlog, if you already run Prometheus.
+
+Keep the built-in administrator account as a break-glass login: password sign-in keeps working when your single sign-on provider is down (see [Authentication](authentication.md)).
+
 ## Running as a least-privileged role
 
-By default the control plane connects as the role that owns the schema. That role can drop tables, read every team's rows (an owner is exempt from row-level security) and run any command, so a flaw that let SQL through would have full reach. For a stricter setup give the control plane a role that owns nothing, and keep the owner for migrations only:
+**The bundled Docker Compose stack does this by default.** The control plane runs the migrations as the database owner (`synthetics`) on a short-lived connection, then runs as `vantageprobe_rt`, a login role that owns nothing. It creates that role itself at start (`PROVISION_RUNTIME_ROLE`); its password is derived from the database password, so there is no second secret and `set-db-password.sh` carries over. An existing install switches over at its next start, with no data changes. Set `DB_ROLE_SPLIT=off` in `.env` to go back to a single owner role. With your own `DATABASE_URL` nothing changes unless you set `DATABASE_ADMIN_URL`, and the steps below apply.
+
+Without that, the control plane connects as the role that owns the schema. That role can drop tables, read every team's rows (an owner is exempt from row-level security) and run any command, so a flaw that let SQL through would have full reach. For a stricter setup give the control plane a role that owns nothing, and keep the owner for migrations only:
 
 ```sql
 -- once, as the schema owner. The group roles come from the migrations, so the first start (with DATABASE_ADMIN_URL set) runs them and then stops with a message until these grants exist

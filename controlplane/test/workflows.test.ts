@@ -88,6 +88,12 @@ describe('workflows', () => {
           status: 200,
           text: async () => JSON.stringify({ total: found }),
         } as never;
+      if (url.includes('/api/leaky'))
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ user: 'ann', access_token: 'LEAKED-TOKEN-123' }),
+        } as never;
       if (url.includes('/api/create'))
         return {
           ok: true,
@@ -278,6 +284,48 @@ describe('workflows', () => {
     assert.match(open.detail.body ?? '', /is down/, 'it shows what would have been sent');
   });
 
+  it('refuses a request whose host was written by a language model, and allows it in a path or body', async () => {
+    await ctx.db.query('DELETE FROM workflows');
+    await save('Model host', {
+      nodes: [
+        node('t', 'trigger', 'Start'),
+        node('a', 'ai', 'Ask', { prompt: 'where should this go?' }),
+        node('bad', 'request', 'Host from model', { url: 'https://{{ask_text}}/hook', body: '{}' }),
+        node('ok', 'request', 'Path from model', {
+          url: 'https://tickets.test/api/{{ask_text}}?q={{ask_text}}',
+          body: '{"note":"{{ask_text}}"}',
+        }),
+      ],
+      edges: [
+        { from: 't', to: 'a' },
+        { from: 'a', to: 'bad' },
+        { from: 'bad', to: 'ok' },
+      ],
+    });
+    const id = (await ctx.db.query('SELECT id FROM workflows')).rows[0].id;
+    const run = await testWorkflow({ db: ctx.db, cfg: ctx.cfg }, id, org);
+    const steps = (await ctx.db.query('SELECT steps FROM workflow_runs WHERE id = $1', [run]))
+      .rows[0].steps as { id: string; status: string; error?: string }[];
+    const bad = steps.find((x) => x.id === 'bad')!;
+    assert.equal(bad.status, 'error');
+    assert.match(bad.error ?? '', /language model wrote/);
+    assert.equal(
+      steps.find((x) => x.id === 'ok'),
+      undefined,
+      'the flow stops at the refused step',
+    );
+    const { modelOutputInHost } = await import('../src/workflows');
+    const f = { _ai: 'ask_text' };
+    assert.equal(
+      modelOutputInHost('https://tickets.test/api/{{ask_text}}?q={{ ask_text }}', f),
+      null,
+    );
+    assert.equal(modelOutputInHost('https://{{ ask_text }}/x', f), 'ask_text');
+    assert.equal(modelOutputInHost('{{ask_text}}/x', f), 'ask_text');
+    assert.equal(modelOutputInHost('https://{{check}}.example.test/x', f), null);
+    assert.equal(modelOutputInHost('https://{{ask_text}}/x', {}), null);
+  });
+
   it('records a step that failed and nothing handled, and a destination that is not allowed', async () => {
     await ctx.db.query('DELETE FROM workflows; DELETE FROM workflow_runs');
     await save('Broken', {
@@ -294,5 +342,22 @@ describe('workflows', () => {
       (r.steps as { error?: string }[]).at(-1)!.error ?? '',
       /not allowed|link-local|refus/i,
     );
+  });
+
+  it('keeps no credential from a response in the run record', async () => {
+    await ctx.db.query('DELETE FROM workflows; DELETE FROM workflow_runs');
+    await save('Leaky', {
+      nodes: [
+        node('t', 'trigger', 'Start'),
+        node('x', 'lookup', 'Who', { method: 'GET', url: 'https://idp.test/api/leaky' }),
+      ],
+      edges: [{ from: 't', to: 'x' }],
+    });
+    await runCheck(ctx, 'site', { status: 'passed' }); // the earlier alert recovers, so this failure opens a new one
+    await runCheck(ctx, 'site', { status: 'failed', error: 'z' });
+    const [r] = await finished(1);
+    const stored = JSON.stringify(r.steps);
+    assert.ok(stored.includes('ann'), 'the useful part of the answer is kept');
+    assert.ok(!stored.includes('LEAKED-TOKEN-123'), stored);
   });
 });

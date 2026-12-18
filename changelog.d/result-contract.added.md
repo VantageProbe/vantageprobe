@@ -1,0 +1,1 @@
+The result an agent sends is now described once, in `controlplane/result.schema.json`. The control plane checks every result against it without rejecting anything and counts mismatches in `vantageprobe_result_contract_violations_total`; a test in the agent fails if its result struct and the schema drift apart.

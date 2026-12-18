@@ -6,7 +6,7 @@
  * (which element it waited for, what it expected, what it found). It does not guess a cause the data does not show; when the error is
  * not one it knows, the sentence is the error itself, tidied.
  */
-import { baselineFor, diffRuns } from './runcompare';
+import { baselineFor, diffRequests, diffRuns, type RequestLite } from './runcompare';
 import { SCOPE } from './changes';
 import type { Db } from './db';
 import type { HopRow, RunRow } from './dbtypes';
@@ -706,6 +706,18 @@ export async function failureStory(
       changed.push(`the check's settings were changed (version ${version.b} → ${version.a})`);
     // which agent ran it is not a difference in the service: the last good run may come from another agent when this one has none
     for (const line of diff.summary) if (!/^(check version|agent) /.test(line)) changed.push(line);
+    // the requests that fail now and did not before (browser and API runs keep every request)
+    const [qa, qb] = await Promise.all([
+      db.query<RequestLite>(
+        'SELECT method, url, status FROM run_requests WHERE run_uid = $1 LIMIT 2000',
+        [run.uid],
+      ),
+      db.query<RequestLite>(
+        'SELECT method, url, status FROM run_requests WHERE run_uid = $1 LIMIT 2000',
+        [good.uid],
+      ),
+    ]);
+    if (qa.rows.length && qb.rows.length) changed.unshift(...diffRequests(qa.rows, qb.rows, 2)); // first: the most specific
   } else if (run.check_id) {
     const ev = await db.query<{ ts: Date; kind: string; title: string }>(
       `SELECT e.ts, e.kind, e.title FROM change_events e JOIN checks c ON c.id = $2

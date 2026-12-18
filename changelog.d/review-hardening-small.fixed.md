@@ -1,0 +1,1 @@
+Evidence routes accept only a plain whole number as a job id. A script that signs in with the right password on every call is no longer counted against the sign-in limit (wrong passwords still are). SCIM paging values are whole numbers. A new test fails when a database query is written with text interpolated into it, so each one is read before it goes in.

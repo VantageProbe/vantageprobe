@@ -309,6 +309,20 @@ describe('artifact upload', () => {
     await ctx.close();
   });
 
+  it('accepts only a plain whole number as a job id on the evidence routes', async () => {
+    for (const bad of ['1e3', '0x10', '1.5', '-1', '0', '9'.repeat(30)]) {
+      for (const tail of ['', '/plan', '/done']) {
+        const r = await ctx.app.inject({
+          method: 'POST',
+          url: `/api/v1/agent/results/${encodeURIComponent(bad)}/artifacts${tail}`,
+          headers: { ...auth, 'content-type': 'application/json' },
+          payload: '{}',
+        });
+        assert.equal(r.statusCode, 400, `${bad}${tail}: ${r.body}`);
+      }
+    }
+  });
+
   it('extracts the report and links it to the run', async () => {
     const src = fs.mkdtempSync(path.join(os.tmpdir(), 'vantageprobe-src-'));
     fs.mkdirSync(path.join(src, 'html'));

@@ -12,9 +12,10 @@ test('calls out while healthy, stays quiet when a job has waited too long or the
   const db = ctx.db;
   try {
     const calls: string[] = [];
-    const ok = (async (u: string) => (
-      calls.push(u), new Response('ok')
-    )) as unknown as typeof fetch;
+    const ok = (async (u: string) => {
+      calls.push(u);
+      return new Response('ok');
+    }) as unknown as typeof fetch;
     assert.equal(await deadmanTick(db, cfg, ok), 'sent');
     assert.deepEqual(calls, ['https://ping.test/abc']);
     assert.ok(deadman.lastOk > 0);

@@ -35,7 +35,7 @@ describe('malformed results', () => {
   const weird: unknown[] = [
     null,
     'x',
-    1e400,
+    Number.POSITIVE_INFINITY,
     -1,
     2 ** 60,
     [],

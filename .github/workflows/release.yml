@@ -40,7 +40,7 @@ jobs:
     name: Update signing key is usable
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Sign and verify a probe file
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -57,16 +57,16 @@ jobs:
       matrix:
         image: [controlplane, agent]
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
       - name: Registry owner in lower case
         run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - if: env.PUBLISH == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with: { registry: '${{ env.REGISTRY }}', username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.OWNER }}/vantageprobe-${{ matrix.image }}
           tags: |
@@ -78,9 +78,9 @@ jobs:
             org.opencontainers.image.description=Self-hosted synthetic monitoring
             org.opencontainers.image.licenses=Apache-2.0
       - if: env.PUBLISH == 'true'
-        uses: sigstore/cosign-installer@v3.7.0
+        uses: sigstore/cosign-installer@v4.1.4
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.image }}/Dockerfile
@@ -102,11 +102,11 @@ jobs:
     needs: [verify, preflight]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: agent/go.mod, cache: false }
       - name: Software bill of materials (Go modules and npm lock files)
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@v0.24.4
         with:
           path: .
           format: spdx-json
@@ -135,7 +135,7 @@ jobs:
           cp deploy/endpoint/install-windows.ps1 dist/install-endpoint.ps1
           ( cd dist && sha256sum -- *.tar.gz *.zip *.sh *.ps1 *.json LATEST > SHA256SUMS )
           cat dist/SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: dist, path: dist/*, if-no-files-found: error }
 
   benchmark:
@@ -153,8 +153,8 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U cptest -d vantageprobe_bench" --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: controlplane/package-lock.json }
       - run: npm ci --no-audit --no-fund && npx tsc -p .
         working-directory: controlplane
@@ -162,7 +162,7 @@ jobs:
       - run: node deploy/scale-bench.mjs --agents 600 --checks 1800 --runs 300000 --assert --save scale-bench.json
         env:
           DATABASE_URL: postgresql://cptest:cptest@localhost:${{ job.services.postgres.ports['5432'] }}/vantageprobe_bench
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: scale-bench, path: scale-bench.json, if-no-files-found: error }
 
   chart:
@@ -170,8 +170,8 @@ jobs:
     needs: [verify, preflight]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
         with:
           version: v3.16.4   # the same Helm CI tests the chart with
       - name: Registry owner in lower case
@@ -191,10 +191,10 @@ jobs:
           helm package deploy/helm/vantageprobe --version "$v" --app-version "$v" --destination dist
           ls -l dist
       - if: env.PUBLISH == 'true'
-        uses: sigstore/cosign-installer@v3.7.0
+        uses: sigstore/cosign-installer@v4.1.4
       # cosign reads Docker's sign-in, not Helm's: without this it cannot fetch the pushed chart to sign it
       - if: env.PUBLISH == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with: { registry: '${{ env.REGISTRY }}', username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
       - if: env.PUBLISH == 'true'
         name: Publish the chart to the registry and sign it
@@ -208,7 +208,7 @@ jobs:
           digest="$(echo "$out" | sed -n 's/^Digest: //p')"
           test -n "$digest"
           cosign sign --yes "$REGISTRY/$OWNER/charts/vantageprobe@$digest"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: chart, path: dist/*.tgz, if-no-files-found: error }
 
   macos-pkg:
@@ -227,8 +227,8 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: agent/go.mod, cache: false }
       - name: Import the signing certificates
         if: env.APPLE_APP_CERT_P12 != '' && env.APPLE_INSTALLER_CERT_P12 != ''
@@ -265,7 +265,7 @@ jobs:
           set -eu
           xcrun notarytool submit dist/vantageprobe-agent_macos_universal.pkg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_NOTARY_PASSWORD" --wait
           xcrun stapler staple dist/vantageprobe-agent_macos_universal.pkg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: macos-pkg, path: dist/*.pkg, if-no-files-found: error }
 
   linux-packages:
@@ -273,8 +273,8 @@ jobs:
     needs: [verify, preflight]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: agent/go.mod, cache: false }
       - name: Build the packages
         run: |
@@ -289,7 +289,7 @@ jobs:
             done
           done
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: linux-packages, path: 'dist/*', if-no-files-found: error }
 
   windows-msi:
@@ -302,8 +302,8 @@ jobs:
       WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
       WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: agent/go.mod, cache: false }
       - name: Build the agent and the installer
         shell: pwsh
@@ -330,7 +330,7 @@ jobs:
             if ($LASTEXITCODE) { throw 'wix build failed' }
             Sign "dist\vantageprobe-agent_windows_$arch.msi"
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: windows-msi, path: dist/*.msi, if-no-files-found: error }
 
   release:
@@ -341,24 +341,24 @@ jobs:
     if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { name: dist, path: dist }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with: { name: macos-pkg, path: dist }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: linux-packages, path: dist }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with: { name: windows-msi, path: dist }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: chart, path: dist }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: scale-bench, path: dist }
       - name: Add the packages, the chart and the query timings to the checksums
         run: ( cd dist && for f in *.pkg *.deb *.rpm *.msi *.tgz scale-bench.json; do [ -e "$f" ] && sha256sum -- "$f" >> SHA256SUMS; done; true )
-      - uses: sigstore/cosign-installer@v3.7.0
+      - uses: sigstore/cosign-installer@v4.1.4
       - name: Sign the checksums (one signature covers every file listed in them)
         run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
       - name: Sign the checksums with the update key, and check the signature (agents built with the key refuse an update without it)

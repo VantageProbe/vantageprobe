@@ -4,8 +4,8 @@
   "license": "Apache-2.0",
   "version": "0.0.1",
   "devDependencies": {
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.66.0",
     "typescript": "^7.0.2",
-    "@types/node": "^26.6.6"
+    "@types/node": "^26.6.12"
   }
 }

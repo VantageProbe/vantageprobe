@@ -45,7 +45,7 @@ Pictures are kept per Chromium major version, since browsers draw text a little 
 
 Two scripts measure the system rather than check behaviour, both against a scratch database whose name contains `bench` or `scale`: `deploy/scale-bench.mjs` times the hot queries (CI runs it with `--assert`, so a query that starts reading history again fails the build) and `deploy/ingest-bench.mjs` measures results per second over HTTP, optionally with several control plane processes (`--replicas`), and agents that run many checks at a time (`--batch`): they ask for as many jobs and send the results together, compressed (`--one-by-one` has them ask for one job at a time, as older agents do). See [Scaling and sizing](scaling.md).
 
-`deploy/scale-bench.mjs --save FILE` keeps what was measured and `--compare FILE` fails when a query has become much slower than in that file. A release attaches its own `scale-bench.json`, and CI compares each change with the latest one.
+`deploy/scale-bench.mjs --save FILE` keeps what was measured and `--compare FILE` fails when a query has become much slower than in that file, after allowing for a machine that is slower overall. A release attaches its own `scale-bench.json`, and CI compares each change with the latest one.
 
 ```sh
 cd agent && go vet ./... && go test ./...

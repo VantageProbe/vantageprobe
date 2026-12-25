@@ -25,7 +25,7 @@ docker run -d --name vantageprobe-agent --restart unless-stopped --init --shm-si
   -v vantageprobe-spool:/spool ghcr.io/vantageprobe/vantageprobe-agent:latest
 ```
 
-Use `--network host` for the most faithful path measurements. The agent needs outbound HTTPS to the control plane and, for BGP checks, to `stat.ripe.net`. While the control plane is unreachable it keeps results and evidence in `/spool` and delivers them later. One agent per **site** runs each check, with failover; a check can instead run on every agent at a site. Settings are listed in [Configuration](configuration.md#agent). Behind a proxy or a private CA, see [Operations](operations.md#corporate-proxies-and-private-certificate-authorities).
+Use `--network host` for the most faithful path measurements. The agent needs outbound HTTPS to the control plane and, for BGP checks, to `stat.ripe.net`. While the control plane is unreachable it keeps results and evidence in `/spool` and delivers them later ([how](architecture.md#when-results-cannot-be-sent)). One agent per **site** runs each check, with failover; a check can instead run on every agent at a site. Settings are listed in [Configuration](configuration.md#agent). Behind a proxy or a private CA, see [Operations](operations.md#corporate-proxies-and-private-certificate-authorities).
 
 The stack in `docker-compose.yml` starts one agent next to the control plane so a fresh install has something to measure from.
 

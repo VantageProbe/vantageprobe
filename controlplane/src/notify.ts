@@ -1,10 +1,9 @@
-import { checkDestination } from './destinations';
+import { checkDestination, type FetchLike } from './destinations';
 import { createHmac } from 'node:crypto';
 import type { Config } from './config';
 import type { Db } from './db';
 import type { Mailer } from './mailer';
 import { loadSecretValues, secretRefs, unavailableSecrets } from './secrets';
-import type { FetchLike } from './alerts';
 import {
   buildEmail,
   buildHttp,
@@ -40,12 +39,11 @@ export interface AlertEvent {
   dedup?: string; // stable per rule+check+agent so PagerDuty and Opsgenie can resolve what they opened
   severity?: string; // critical | error | warning | info
   reminder?: boolean; // a repeat of a problem that is still firing
-  fields?: Fields; // everything a template can refer to (see FIELDS in templating.ts); made from the event when absent
+  fields?: Fields; // what a template can refer to beyond the above (see FIELDS in templating.ts)
 }
 
-/** The fields a template sees when the caller gave only the basics (the test button, escalations). */
+/** Every field a template can refer to: what the event says, and where it says nothing an empty text. */
 export function fieldsOf(ev: AlertEvent): Fields {
-  if (ev.fields) return ev.fields;
   const status =
     ev.state === 'firing'
       ? ev.reminder
@@ -76,14 +74,19 @@ export function fieldsOf(ev: AlertEvent): Fields {
     error: '',
     duration: '',
     duration_ms: '',
+    what: '',
+    others: '',
     why: '',
     changes: '',
     time: new Date().toISOString(),
     since: '',
+    lasted: '',
     link: ev.run ?? '',
+    alert_link: '',
     run_id: '',
     dedup: ev.dedup ?? '',
     message: ev.message,
+    ...ev.fields,
   };
 }
 
@@ -190,6 +193,7 @@ export function requestFor(
       run: ev.run,
       severity: sev,
       reminder: ev.reminder ?? false,
+      dedup: ev.dedup, // the same for everything about one alert, so a receiver can match "ok" to the "firing" before it
       ts: new Date().toISOString(),
     }),
   };
@@ -209,10 +213,22 @@ export const signBody = (secret: string, ts: string, body: string): string =>
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** What became of sending one alert to one channel. */
+export interface Delivery {
+  delivered: boolean;
+  error: string | null;
+  /** The phone numbers of a text message that have it: sent again, it leaves them out. */
+  reached?: string[];
+  /** The receiver asked to be left alone for this many seconds. */
+  wait?: number;
+}
+
+/** Requests of one text message that go out at the same time, one for each phone number. */
+const TEXTS_AT_ONCE = 5;
+
 /**
- * Sends one alert to one channel. Webhook and Slack URLs may contain {{secret.NAME}} (Slack URLs
- * are credentials),
- * and a webhook can be signed with a team secret. A failed webhook is retried once after a second.
+ * Sends one alert to one channel. Webhook and Slack URLs may contain {{secret.NAME}} (Slack URLs are credentials), and a webhook can be
+ * signed with a team secret. A receiver that is busy or unreachable is asked once more after a second.
  */
 export async function deliver(
   db: Db,
@@ -221,7 +237,8 @@ export async function deliver(
   mail: Mailer | undefined,
   ch: Channel,
   ev: AlertEvent,
-): Promise<{ delivered: boolean; error: string | null }> {
+  reached: string[] = [],
+): Promise<Delivery> {
   try {
     if (ch.kind === 'email') {
       if (!mail)
@@ -277,8 +294,11 @@ export async function deliver(
       const req = requestFor(ch, shown, target);
       requests = [{ method: 'POST', ...req }];
     }
+    const todo = requests.filter((r) => !r.to || !reached.includes(r.to));
     const failures: string[] = [];
-    for (const r of requests) {
+    const got = [...reached];
+    let wait: number | undefined;
+    const one = async (r: BuiltRequest) => {
       const headers = { ...r.headers };
       if (ch.kind === 'webhook' && ch.sign_secret) {
         const ts = String(Math.floor(Date.now() / 1000));
@@ -286,18 +306,34 @@ export async function deliver(
         headers['x-vantageprobe-signature'] =
           'sha256=' + signBody(values.get(ch.sign_secret.toUpperCase())!, ts, r.body);
       }
-      const err = await send(fetchFn, r.url, r.method, headers, r.body, cfg.webhookBlockPrivate);
-      if (err) failures.push(r.to ? `${r.to}: ${err}` : err);
-    }
-    return failures.length
-      ? { delivered: false, error: failures.join('; ') }
-      : { delivered: true, error: null };
+      const a = await send(fetchFn, r.url, r.method, headers, r.body, cfg.webhookBlockPrivate);
+      if (a.error) failures.push(r.to ? `${r.to}: ${a.error}` : a.error);
+      else if (r.to) got.push(r.to);
+      if (a.wait !== undefined) wait = Math.max(wait ?? 0, a.wait);
+    };
+    for (let i = 0; i < todo.length; i += TEXTS_AT_ONCE)
+      await Promise.all(todo.slice(i, i + TEXTS_AT_ONCE).map(one));
+    return {
+      delivered: !failures.length,
+      error: failures.join('; ') || null,
+      ...(got.length ? { reached: got } : {}),
+      ...(wait !== undefined ? { wait } : {}),
+    };
   } catch (e) {
     return { delivered: false, error: explain(e, false) };
   }
 }
 
-/** One HTTP call, retried once after a second when the receiver was busy or unreachable. Returns what went wrong, or null. */
+/** How long a receiver that is too busy (429, 503) asks to be left alone, in seconds: an hour at most. Undefined when it does not say. */
+function askedToWait(res: Awaited<ReturnType<FetchLike>>): number | undefined {
+  if (res.status !== 429 && res.status !== 503) return undefined;
+  const v = res.headers?.get('retry-after')?.trim();
+  if (!v) return undefined;
+  const s = /^\d+$/.test(v) ? Number(v) : (Date.parse(v) - Date.now()) / 1000;
+  return Number.isFinite(s) ? Math.min(3600, Math.max(1, Math.ceil(s))) : undefined;
+}
+
+/** One HTTP call, made once more after a second when the receiver was busy or unreachable. Says what went wrong, if anything did. */
 async function send(
   fetchFn: FetchLike,
   url: string,
@@ -305,26 +341,31 @@ async function send(
   headers: Record<string, string>,
   body: string,
   blockPrivate = false,
-): Promise<string | null> {
+): Promise<{ error: string | null; wait?: number }> {
   const dest = await checkDestination(url, blockPrivate);
-  if (!dest.ok) return dest.reason ?? 'that destination is not allowed';
+  if (!dest.ok) return { error: dest.reason ?? 'that destination is not allowed' };
   let last = '';
+  let wait: number | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) await sleep(1000);
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 5000);
     try {
       const res = await fetchFn(url, { method, headers, body, signal: ctl.signal });
-      if (res.ok) return null;
+      res.body?.cancel().catch(() => undefined); // nothing in the answer is read, and an unread one keeps its connection
+      if (res.ok) return { error: null };
       last = `HTTP ${res.status}`;
+      wait = askedToWait(res);
+      if (wait !== undefined && wait > 1) break; // it said when to come back, and that is not now
       if (res.status < 500 && res.status !== 429) break; // the receiver said no; trying again will not help
     } catch (e) {
       last = explain(e, ctl.signal.aborted);
+      wait = undefined;
     } finally {
       clearTimeout(timer);
     }
   }
-  return last;
+  return { error: last, ...(wait !== undefined ? { wait } : {}) };
 }
 
 const CERT_CODES = new Set([

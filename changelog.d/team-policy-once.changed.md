@@ -1,0 +1,1 @@
+Pages and reports that read many stored runs are faster: which folders of checks a person may see is worked out once for a query instead of for every row. Reading 5,000 runs of a check took 96 ms on a test machine and now takes 8 ms.

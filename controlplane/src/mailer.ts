@@ -12,7 +12,13 @@ export type Mailer = (m: MailMessage) => Promise<void>;
 /** Email goes through your own SMTP relay (SMTP_URL). Without it, no mail is ever sent and links are shown to admins instead. */
 export function makeMailer(cfg: Config): Mailer | undefined {
   if (!cfg.smtpUrl) return undefined;
-  const transport = nodemailer.createTransport(cfg.smtpUrl);
+  // the library waits up to ten minutes for a mail server that stopped answering; the URL can set its own limits (?socketTimeout=…)
+  const transport = nodemailer.createTransport({
+    url: cfg.smtpUrl,
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 45_000,
+  });
   return async (m) => {
     await transport.sendMail({
       from: cfg.smtpFrom,

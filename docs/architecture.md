@@ -50,30 +50,61 @@ sequenceDiagram
   participant C as Control plane
   S->>DB: due pairs (index range on next_due) -> INSERT jobs
   DB-->>C: NOTIFY vantageprobe_jobs (agent ids)
-  G->>C: GET /jobs/next?wait=25 (already waiting)
-  C->>DB: lease one job (FOR UPDATE SKIP LOCKED)
-  C-->>G: the check, with secrets filled in just now
-  G->>G: run it (HTTP, DNS, browser, traceroute, ...)
-  G->>C: POST result (+ evidence tarball on failure)
-  C->>DB: one transaction: job done, run row, steps, hops, requests
+  G->>C: POST /jobs/next, room for 18 checks and 2 tests by hand (already waiting)
+  C->>DB: one statement takes the jobs of every agent that is asking (FOR UPDATE SKIP LOCKED)
+  C-->>G: up to 18 checks, with secrets filled in just now
+  G->>G: run them (HTTP, DNS, browser, traceroute, ...)
+  G->>C: POST results (+ evidence tarball on failure)
+  C->>DB: one transaction for the results that arrived meanwhile: jobs done, runs, steps, hops, requests
   Note over DB: triggers keep pair_last (next due) and run_latest (newest result) current
-  C->>C: evaluate alert rules -> notify channels
   C-->>G: accepted
+  C->>DB: judge the alert rules for the whole round; what starts or ends is saved with a note that people are to be told
+  C->>C: send the messages, in the background
 ```
 
-If the control plane is unreachable the agent keeps the results it already has in its spool directory and retries, so runs that were under way are not lost. Agents get their schedule from the control plane, so no new checks start during the outage: those runs are a gap in the data (see [Operations](operations.md)).
+Jobs are handed out in rounds (`leasing.ts`). An agent says how many jobs it could start right now in each of three lanes: scheduled checks, browser tests, and checks a person started with Run now. It keeps two questions open, one for browser tests and one for the rest, so that neither waits for the other. What the agents of a team ask while a round is going is answered by the next one: one statement takes the jobs for all of them, and each check is read and filled in once, however many agents run it. Both happen in one transaction, so when something goes wrong no job was taken.
+
+An answer can get lost on the way: a connection breaks, or a proxy gives up on a request that was waiting. The agent then asks again and names the jobs it does have. (Its questions are `POST` requests for the same reason: HTTP clients and proxies send a `GET` once more by themselves when a connection breaks, and nobody would learn that the first one had been handed jobs. Agents from before still ask with a `GET` and get one job at a time.) Any others it was handed wait for it again, and an older question of that agent that still waits on some replica is dropped, or the next job would go the same way. An agent that stops gives its jobs back, and one that starts says first that it holds none. What is left after all that is freed when its lease runs out, a minute after the check's own timeout.
+
+Results are stored in rounds (`resultstore.ts`, `coalesce.ts`). A result that arrives while nothing is being written is stored at once; what a team's agents send while a transaction is going waits for the next one and is written together, with one statement per table however many there are. An agent gets its answer after the commit. When the database refuses something in a round, the round is halved until the run it is about is alone; that run is stored without its details, or refused, and the others are not affected. When it is the database itself that fails, nothing is stored, every agent is told to try again, and each keeps its results until then.
+
+### The network path follows
+
+Tracing a path takes seconds, and longer when packets are lost, which is when somebody waits for an alert. So a result does not wait for its path. The agent measures beside the check, keeps what it measured for the runs that follow, and refreshes it before it is too old. When a path is still being measured as the run ends, the result goes out at once and says so (`path_pending`), the slot is free for the next check, and the path follows as an addition to the run (`runadditions.ts`). The run's page says that the path is on its way and shows it when it arrives; alerts on loss or jitter are judged then, the others when the result came in. A path that has not arrived three minutes after the run (the agent was stopped, say) is shown as missing.
+
+Additions wait in the agent's spool like results do, go out after the result they belong to, and travel in requests of their own, one at a time, so that no result waits for them. An agent sends them only to a control plane that offers `additions` in its heartbeat; with an older one, the result waits for its path as it used to, but the slot is free.
+
+### Alerts
+
+An alert passes through three steps, each of which can stop half way and be picked up by any replica:
+
+1. **Judge** (`alertjudge.ts`). After a round of results is stored, one transaction locks the rules and checks it is about, reads the newest results and the state of the alerts, and saves what starts and what ends, each with a row in `alert_events` that says when people are to be told. Because the newest results are read under the lock, two replicas that judge a failure and the pass after it cannot finish in the wrong order. If the round cannot be judged the runs are noted in `pending_evals` and looked at again a minute later.
+2. **Tell** (`alerttell.ts`). The events that are due are put into words (`alerttext.ts`) and one message for each channel goes into `alert_outbox`, in one transaction with the note that the event has been told. This normally follows within a second; a timer picks up what a stopped replica left.
+3. **Send** (`alertoutbox.ts`). Each alert has a lane for each channel, and a lane sends its messages one after the other, so _resolved_ cannot overtake _firing_. A message is claimed for two minutes at a time, so two replicas never send the same one, and one whose replica died is sent again.
+
+Reminders and escalation (`alertremind.ts`), missed heartbeats, silent agents, objectives and alerts on a measure run on the leader's timers and use the same three steps.
+
+### When results cannot be sent
+
+A result that cannot be sent waits in the agent's spool directory, and goes out once sending works again, the newest first. Sending one twice does no harm: the control plane knows it by its job, keeps the first and answers the second the same way. So an answer that got lost costs a second, not a result.
+
+When a request fails, the agent finds out what it failed for. An empty request tells whether there is a way to the control plane at all. If there is none, everything waits, and an empty request, after a quarter of a second at first and about every half a minute later, finds out when it is back; if anything else in the agent reaches the control plane first, the results follow within a second. If there is one, the reason was something in the request (a proxy's size limit, a firewall that dislikes what a page said), so the agent sends smaller ones until it has found the result. That one goes apart from then on, less and less often, and is given up after a day in which others could get through. No other result waits for it.
+
+Agents get their schedule from the control plane, so no new checks start during an outage: those runs are a gap in the data (see [Operations](operations.md)).
 
 ### Pages that update themselves
 
-An open page is told when something it shows may have changed instead of asking every few seconds. A new result, an alert that starts or stops, and a run being picked up or finishing make Postgres send `NOTIFY vantageprobe_changes` with the team and the checks involved (triggers from migration 092). Each replica keeps one connection listening (`changehub.ts`) and passes the news to that team's open pages over a server-sent event stream (`GET /ui/events`): a check's page hears only of that check, the lists and the overview of everything, the alerts page of alerts. The page then asks `/ui/pulse` as before and changes what is different in place, so what anyone may see is decided by the same rules as without the stream.
+An open page is told when something it shows may have changed instead of asking every few seconds. A new result, an alert that starts or stops, and a run being picked up or finishing make Postgres send `NOTIFY vantageprobe_changes` with the team and the checks involved (triggers from migration 092). Each replica keeps one connection listening (`listener.ts`), and `changehub.ts` passes the news to that team's open pages over a server-sent event stream (`GET /ui/events`): a check's page hears only of that check, the lists and the overview of everything, the alerts page of alerts. The page then asks `/ui/pulse` as before and changes what is different in place, so what anyone may see is decided by the same rules as without the stream.
 
 Only a visible tab keeps a stream open (a browser allows a few connections to one server). While it is open the page still asks on its own once a minute; when the server cannot push (no listening connection, more than `UI_EVENT_STREAMS` streams on one replica, 5000 by default) `/ui/events` answers 204 and the page asks every 10 seconds as it always did. A reverse proxy in front must not buffer `text/event-stream` responses: the stream sends `X-Accel-Buffering: no` for nginx, and a comment every 25 seconds so an idle line is not closed.
+
+The same connection hears of queued jobs and of hints for agents. One that hears nothing looks no different from one with nothing to hear: a firewall can drop it without a word, and a pooler in transaction mode never delivers anything. So every ten seconds the replica sends itself a word by way of another connection. While that does not arrive within five seconds it says so in its log, on `/readyz` and in `vantageprobe_notify_listener_up`, opens the connection again, and looks for work and changes on a timer in the meantime.
 
 ### The agent channel
 
 Work still reaches an agent by its long-poll for jobs, which a `NOTIFY` already answers the moment a job exists. Everything else an agent used to ask about on a timer now arrives as it happens, over one WebSocket the agent opens to `GET /api/v1/agent/channel` on the same HTTPS address, with the same bearer token. The agent still connects out; nothing connects in.
 
-Down the channel the control plane sends short hints, never data: *this run was cancelled*, *someone is watching this run*, *the team's tests changed*, *the team's trusted certificates changed*. On a hint the agent asks the same HTTP endpoint it always asked, so what it may see is decided by the same checks as before. A hint may reach any replica: it goes out as `NOTIFY vantageprobe_agent` and each replica passes it to the agents connected to it (`agentchannel.ts`, on the listening connection of `wake.ts`). Up the channel the agent sends what used to be the busiest requests: the picture and steps of a run someone is watching, and the picture of a recording session.
+Down the channel the control plane sends short hints, never data: *this run was cancelled*, *someone is watching this run*, *the team's tests changed*, *the team's trusted certificates changed*. On a hint the agent asks the same HTTP endpoint it always asked, so what it may see is decided by the same checks as before. A hint may reach any replica: it goes out as `NOTIFY vantageprobe_agent` and each replica passes it to the agents connected to it (`agentchannel.ts`, on the same listening connection). Up the channel the agent sends what used to be the busiest requests: the picture and steps of a run someone is watching, and the picture of a recording session.
 
 The channel is an addition, not a dependency. The control plane offers it in the heartbeat; an older agent, an agent with `AGENT_CHANNEL=off`, or a proxy that does not pass WebSocket leaves the agent on HTTP as before (it checks for a cancel every second and a viewer every three, and tries the channel again with back-off). While the channel is up those checks still run every ten seconds in case a hint is lost. The control plane pings every 25 seconds, and the agent closes and reopens a channel that has been silent for 75.
 
@@ -86,9 +117,10 @@ The picture of a run being watched and of a recording session changes several ti
 | Layer | Files (in `controlplane/src/`) | Responsibility |
 | --- | --- | --- |
 | Edge | `app.ts`, `auth.ts`, `oidc.ts`, `scim.ts`, `ratelimit.ts`, `customdomains.ts` | Fastify setup, sign-in (basic, header SSO, OIDC), per-team scoping of every request, rate limits, status-page domains |
-| Agent surface | `agentApi.ts`, `agentchannel.ts`, `livestore.ts`, `framestore.ts`, `ingest.ts`, `wake.ts`, `changehub.ts`, `dispatch.ts`, `heartbeat.ts` | Long-polling for work, accepting results and evidence, Run now, inbound heartbeat pings |
+| Agent surface | `agentApi.ts`, `leasing.ts`, `agentchannel.ts`, `livestore.ts`, `framestore.ts`, `ingest.ts`, `resultjobs.ts`, `resultrows.ts`, `resultstore.ts`, `listener.ts`, `wake.ts`, `changehub.ts`, `dispatch.ts`, `heartbeat.ts` | Long-polling for work, accepting results and evidence, Run now, inbound heartbeat pings |
 | Scheduling | `scheduler.ts`, `../queries.sql`, `leader.ts`, `partitions.ts` | What is due now, expiring stuck jobs, who is leader, monthly partitions |
-| Decisions | `alerts.ts`, `notify.ts`, `templating.ts`, `channelsettings.ts`, `slo.ts`, `sla.ts`, `insights.ts`, `why.ts` | When something is wrong, who hears, in what words; error budgets; correlated outages |
+| Decisions | `alertrules.ts`, `alertjudge.ts`, `alertevents.ts`, `alerts.ts`, `measurealerts.ts`, `endpointalerts.ts`, `baselines.ts`, `slo.ts`, `sla.ts`, `insights.ts`, `why.ts` | When something is wrong and when it is over; error budgets; correlated outages |
+| Messages | `alerttell.ts`, `alerttext.ts`, `alertremind.ts`, `alertoutbox.ts`, `notify.ts`, `templating.ts`, `channelsettings.ts` | Who hears of it, in what words, in what order; reminders and escalation; trying again when a receiver is down |
 | Interface | `ui.ts` (sign-in check, permissions, static files), `*routes.ts` (overview, checks, agents, runs, alerts, tests, variables, maintenance), `checkform.ts`, `pages.ts`, `*pages.ts`, `txview.ts`, `charts.ts`, `boards.ts`, `statuspage.ts` | Server-rendered pages, charts, the transaction timeline, custom boards, public status pages. `ui.ts` builds a shared kit (database, settings, page helper, current user) and hands it to each `*routes.ts` group |
 | Platform | `db.ts`, `permissions.ts`, `audit.ts`, `secrets.ts`, `evidence.ts`, `s3.ts`, `storage.ts`, `config.ts` | Postgres access and row-level security, roles, tamper-evident audit, encrypted secrets, evidence storage, settings |
 
@@ -150,7 +182,7 @@ Design rules that hold everywhere:
 
 ## Where videos, traces and screenshots are stored
 
-Failed browser runs keep evidence (screenshots, video, Playwright trace and HTML report), and so do runs whose browser settings ask for a filmstrip (a small picture after every step; off by default); a passing run also keeps the screenshots its test took on purpose, and only those, unless the browser settings say *Only when a run fails*; evidence of a passing run is kept for `ARTIFACT_KEEP_PASSED_DAYS` (default 2). The agent bundles it as a `.tar.gz` and uploads it to the control plane, which unpacks it on disk in `ARTIFACT_DIR` (`/artifacts`, the `artifacts` Docker volume), one folder per run: `/artifacts/job-<id>/`. Postgres holds only the path, so the folder is not in the database dump; `deploy/backup.sh` archives it separately. Folders older than `ARTIFACT_RETENTION_DAYS` (14) are deleted hourly (and the oldest first if `ARTIFACT_MAX_GB` is set; Settings, Storage shows what is stored), uploads over `MAX_ARTIFACT_MB` (200) are refused, and files are served only to members of the run's team. While the control plane is unreachable the agent keeps results and evidence in its own `SPOOL_DIR` (`/spool`, the `agent-spool` volume) and retries. Evidence whose upload fails after the result was delivered is kept there too, up to `SPOOL_EVIDENCE_MAX_MB` (256; the oldest is dropped first, and anything still refused after a day is given up).
+Failed browser runs keep evidence (screenshots, video, Playwright trace and HTML report), and so do runs whose browser settings ask for a filmstrip (a small picture after every step; off by default); a passing run also keeps the screenshots its test took on purpose, and only those, unless the browser settings say *Only when a run fails*; evidence of a passing run is kept for `ARTIFACT_KEEP_PASSED_DAYS` (default 2). The agent bundles it as a `.tar.gz` and uploads it to the control plane, which unpacks it on disk in `ARTIFACT_DIR` (`/artifacts`, the `artifacts` Docker volume), one folder per run: `/artifacts/job-<id>/`. Postgres holds only the path, so the folder is not in the database dump; `deploy/backup.sh` archives it separately. Folders older than `ARTIFACT_RETENTION_DAYS` (14) are deleted hourly (and the oldest first if `ARTIFACT_MAX_GB` is set; Settings, Storage shows what is stored), uploads over `MAX_ARTIFACT_MB` (200) are refused, and files are served only to members of the run's team. While the control plane is unreachable the agent keeps results and evidence in its own `SPOOL_DIR` (`/spool`, the `agent-spool` volume). Evidence goes out after its result, one archive at a time, and holds up no result. An upload may take as long as the line needs; one that stands still for two minutes is given up and tried again, later and later, for a day. Up to `SPOOL_EVIDENCE_MAX_MB` (256) of evidence may wait; the oldest is dropped first.
 
 ## Object storage and several replicas
 

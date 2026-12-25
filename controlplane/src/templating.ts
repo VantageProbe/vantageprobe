@@ -64,7 +64,7 @@ export const FIELDS: FieldDef[] = [
     name: 'condition',
     group: 'What happened',
     desc: 'The rule in words',
-    example: '2 consecutive failure(s)',
+    example: 'failed 2 times in a row',
   },
   {
     name: 'threshold',
@@ -105,6 +105,12 @@ export const FIELDS: FieldDef[] = [
     group: 'Where',
     desc: 'How many agents reported this check recently',
     example: '4',
+  },
+  {
+    name: 'others',
+    group: 'Where',
+    desc: 'How the check does from the other locations (empty when there are none, when resolved, and for a rule that needs several)',
+    example: 'The other 3 locations are passing.',
   },
   { name: 'site', group: 'Where', desc: 'That agent’s site', example: 'Dallas DC' },
   { name: 'team', group: 'Where', desc: 'The team that owns the rule', example: 'Main' },
@@ -149,14 +155,26 @@ export const FIELDS: FieldDef[] = [
   {
     name: 'since',
     group: 'When and links',
-    desc: 'When the problem started',
-    example: '2026-11-26 13:58 UTC',
+    desc: 'When the problem started (UTC, ISO 8601)',
+    example: '2026-11-26T13:58:31Z',
+  },
+  {
+    name: 'lasted',
+    group: 'When and links',
+    desc: 'How long it has gone on, or went on for when resolved (empty when it has only just started)',
+    example: '',
   },
   {
     name: 'link',
     group: 'When and links',
     desc: 'Link to the run in VantageProbe (needs PUBLIC_URL)',
     example: 'https://vantageprobe.example.com/runs/job-1234',
+  },
+  {
+    name: 'alert_link',
+    group: 'When and links',
+    desc: 'Link to the alert’s own page, where it can be acknowledged (needs PUBLIC_URL)',
+    example: 'https://vantageprobe.example.com/alerts/state/3f2c…/9a1b…/77de…',
   },
   { name: 'run_id', group: 'When and links', desc: 'The run’s id', example: 'job-1234' },
   {
@@ -170,7 +188,7 @@ export const FIELDS: FieldDef[] = [
     group: 'Message',
     desc: 'The finished message: the rule’s own message template, or the standard one',
     example:
-      '[FIRING] Checkout failing: checkout-flow from dallas-dc-01 (2 consecutive failure(s))',
+      '[FIRING] Checkout failing: Checkout flow from dallas-dc-01: failed 2 times in a row. The test waited 30 s for the “Pay now” button to click it, and could not. The other 3 locations are passing.',
   },
 ];
 const NAMES = new Set(FIELDS.map((f) => f.name));
@@ -189,12 +207,13 @@ export const SAMPLE: Record<'firing' | 'ok' | 'test', Fields> = (() => {
       status: 'RESOLVED',
       error: '',
       what: '',
+      others: '',
       why: '',
       changes: '',
       duration: '640 ms',
       duration_ms: '640',
-      message:
-        '[RESOLVED] Checkout failing: checkout-flow from dallas-dc-01 (2 consecutive failure(s))',
+      lasted: '12 min',
+      message: '[RESOLVED] Checkout failing: Checkout flow from dallas-dc-01. It lasted 12 min.',
     },
     test: {
       ...base,
@@ -212,13 +231,17 @@ export const SAMPLE: Record<'firing' | 'ok' | 'test', Fields> = (() => {
       locations: '',
       locations_failing: '',
       locations_total: '',
+      others: '',
       site: '',
       error: '',
       duration: '',
       duration_ms: '',
+      what: '',
       why: '',
       changes: '',
+      since: '',
       link: '',
+      alert_link: '',
       run_id: '',
       dedup: '',
       message: '[TEST] This is a test alert from Main.',

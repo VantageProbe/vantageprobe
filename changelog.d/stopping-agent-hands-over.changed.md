@@ -1,0 +1,1 @@
+When an agent stops in the middle of a run that any agent at its location may do, another one does it at once. Other runs wait for the agent to come back, instead of being skipped until the next interval.

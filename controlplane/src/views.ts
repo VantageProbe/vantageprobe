@@ -2,9 +2,9 @@
 // Tiny auto-escaping HTML templates. No client framework: pages are plain server-rendered HTML.
 import type { User } from './auth';
 import { hasNeed, needFor } from './permissions';
-import { PULSE_PAGES } from './pulsepages';
 import { SECTIONS, sectionOf } from './sections';
 import { selfRum } from './selfmonitor';
+import { spanText } from './spantext';
 
 export class Raw {
   constructor(public s: string) {}
@@ -37,10 +37,35 @@ function part(v: unknown): string {
   if (v === null || v === undefined || v === false) return '';
   return esc(v);
 }
+
+/** For each place of a template the quote it stands in when it is part of an attribute's value, or ''. */
+function quotesOf(strings: TemplateStringsArray): string[] {
+  let tag = false;
+  let quote = '';
+  return strings.slice(0, -1).map((s) => {
+    for (const c of s)
+      if (quote) quote = c === quote ? '' : quote;
+      else if (tag && (c === '"' || c === "'")) quote = c;
+      else if (c === '<') tag = true;
+      else if (c === '>') tag = false;
+    return quote;
+  });
+}
+const places = new WeakMap<TemplateStringsArray, string[]>();
+
+/**
+ * Markup, with everything in it escaped that is not markup itself. An attribute holds text, so of markup that ends up in one (a time in a
+ * tooltip) the words are kept.
+ */
 export function html(strings: TemplateStringsArray, ...vals: unknown[]): Raw {
+  const quotes = places.get(strings) ?? quotesOf(strings);
+  places.set(strings, quotes);
   let out = strings[0];
   vals.forEach((v, i) => {
-    out += part(v) + strings[i + 1];
+    let s = part(v);
+    if (quotes[i] && s.includes('<'))
+      s = s.replace(/<[^>]*>/g, '').replaceAll(quotes[i], ESC[quotes[i]]);
+    out += s + strings[i + 1];
   });
   return new Raw(out);
 }
@@ -122,6 +147,19 @@ export const when = (d: unknown) => {
   const iso = new Date(d as string).toISOString();
   return html`<time datetime="${iso}">${iso.replace('T', ' ').slice(0, 19)} UTC</time>`;
 };
+/** A moment told by how far it is from now. An open page goes on counting (public/times.js uses the same words). */
+const relative = (kind: 'ago' | 'for' | 'in', at: string | Date, say: (ms: number) => string) => {
+  const t = new Date(at);
+  return html`<time datetime="${t.toISOString()}" data-rel="${kind}">${say(Date.now() - t.getTime())}</time>`;
+};
+/** How long ago something was: "5m ago", or "never". */
+export const timeAgo = (at: string | Date | null | undefined): Raw =>
+  at ? relative('ago', at, (ms) => ago(ms / 1000)) : raw('never');
+/** How long something has been going on: "2 h 14 min". */
+export const timeSince = (at: string | Date): Raw => relative('for', at, spanText);
+/** How long until something happens: "in 5 min". */
+export const timeUntil = (at: string | Date): Raw =>
+  relative('in', at, (ms) => (ms < 0 ? `in ${spanText(-ms)}` : 'in a moment'));
 const sentence = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 export const badge = (status: string | null | undefined) =>
   html`<span class="badge ${status === 'passed' ? 'ok' : status === 'failed' ? 'bad' : 'muted'}">${sentence(status ?? 'no data')}</span>`;
@@ -390,7 +428,50 @@ const initials = (name: string) =>
     .join('')
     .toUpperCase();
 
-export function layout(title: string, user: User, active: string, body: Raw): string {
+const asset = (name: string) => `<script src="/assets/${name}.js?v=${ASSET_V}" defer></script>`;
+/** The scripts every page has, in the order they run (each does nothing on a page that has nothing for it). */
+const SCRIPTS = [
+  'pathribbon',
+  'lanes',
+  'visualdiff',
+  'mapzoom',
+  'agents',
+  'endpointview',
+  'chart',
+  'waterfall',
+  'rangenav',
+  'txview',
+  'fold',
+  'runpick',
+  'confirm',
+  'msel',
+  'specpick',
+  'insertpicker',
+  'runsfilter',
+  'location',
+  'pwsettings',
+  'nextrun',
+  'board',
+  'bulk',
+];
+
+/** Kept before any script changes the page: what the server sent, which a newer page is compared with (public/livepatch.js). */
+const AS_SENT = `<script>mainAsSent=document.implementation.createHTMLDocument('').importNode(document.getElementById('main'),true)</script>`;
+
+/**
+ * A page of the application. `script` is what the page itself runs in the browser before it is first painted. It stands behind the page, not in
+ * it: what is in the page is compared with newer states of it and brought up to date while it is open.
+ */
+export function layout(title: string, user: User, active: string, body: Raw, script = ''): string {
+  // the page keeps itself up to date; the token says what it shows as of now, and without one nothing on it changes by itself (pulse.ts)
+  const live = user.pulse !== undefined;
+  const scripts = [
+    ...(live ? ['livepatch', 'pulse'] : []), // before any other script has changed the page
+    'times',
+    'shell',
+    ...(hasNeed(user, 'checks.view') && !user.groups ? ['assistant'] : []),
+    ...SCRIPTS,
+  ];
   // only what this role may open: the same table the server enforces decides what the menu shows
   // a section is one entry that opens its first page this person may open
   const entryOf = new Map<string, string>();
@@ -450,7 +531,7 @@ ${user.superadmin ? `<div class="msep"></div><a class="mi" role="menuitem" href=
           .join('')}`,
     )
     .join('');
-  return `<!doctype html><html lang="en"><head>${headCommon(`${title} · ${APP_NAME}`)}${PULSE_PAGES.includes(active) ? '<meta name="pulse" content="1">' : ''}
+  return `<!doctype html><html lang="en"><head>${headCommon(`${title} · ${APP_NAME}`)}${live ? `<meta name="pulse"${user.pulse === null ? '' : ` content="${esc(user.pulse)}"`}>` : ''}
 <script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/artifacts/*","/assets/*","/logout","/*.csv","/*.md","/*evidence*"]}},{"not":{"selector_matches":"[data-pick]"}}]},"eagerness":"moderate"}]}</script></head><body data-org="${esc(user.orgSlug)}">
 <a class="skip" href="#main">Skip to content</a>
 <div class="app"><aside class="rail" id="rail" aria-label="Main">
@@ -463,7 +544,7 @@ ${user.superadmin ? `<div class="msep"></div><a class="mi" role="menuitem" href=
 <button class="mi" type="button" id="kbd-help" role="menuitem">${icon('keyboard', 15).s}<span>Keyboard shortcuts</span><kbd>?</kbd></button><div class="msep"></div>
 <form method="post" action="/logout"><button class="mi dng" type="submit" role="menuitem">${icon('logout', 15).s}<span>Sign out</span></button></form></div></details></div></aside>
 <div class="content"><header class="topbar" id="topbar"><button class="menubtn" id="menubtn" type="button" aria-label="Open menu">${icon('menu', 18).s}</button>${crumbs ? `<nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav>` : ''}<a class="gstat" id="gstat" href="/alerts" hidden></a></header>
-<main id="main">${user.initialPassword ? `<div class="banner bad" role="status"><b>Change your password</b><span class="mut">You are signed in with the password the first start generated, which is also kept in a file on the server. Choose your own.</span> <a class="btn sm" href="/settings?tab=account">Change it</a></div>` : ''}${body.s}</main></div><div class="scrim" id="scrim"></div></div>
+<main id="main">${user.initialPassword ? `<div class="banner bad" role="status"><b>Change your password</b><span class="mut">You are signed in with the password the first start generated, which is also kept in a file on the server. Choose your own.</span> <a class="btn sm" href="/settings?tab=account">Change it</a></div>` : ''}${body.s}</main>${live ? AS_SENT : ''}${script ? `<script>${script}</script>` : ''}</div><div class="scrim" id="scrim"></div></div>
 <div class="toasts" id="toasts" role="region" aria-label="Notifications" aria-live="polite"></div><div class="nprog" id="nprog"></div>
-<script src="/assets/shell.js?v=${ASSET_V}" defer></script>${hasNeed(user, 'checks.view') && !user.groups ? `<script src="/assets/assistant.js?v=${ASSET_V}" defer></script>` : ''}${PULSE_PAGES.includes(active) ? `<script src="/assets/pulse.js?v=${ASSET_V}" defer></script>` : ''}<script src="/assets/pathribbon.js?v=${ASSET_V}" defer></script><script src="/assets/lanes.js?v=${ASSET_V}" defer></script><script src="/assets/visualdiff.js?v=${ASSET_V}" defer></script><script src="/assets/mapzoom.js?v=${ASSET_V}" defer></script><script src="/assets/agents.js?v=${ASSET_V}" defer></script><script src="/assets/endpointview.js?v=${ASSET_V}" defer></script><script src="/assets/chart.js?v=${ASSET_V}" defer></script><script src="/assets/waterfall.js?v=${ASSET_V}" defer></script><script src="/assets/rangenav.js?v=${ASSET_V}" defer></script><script src="/assets/txview.js?v=${ASSET_V}" defer></script><script src="/assets/fold.js?v=${ASSET_V}" defer></script><script src="/assets/runpick.js?v=${ASSET_V}" defer></script><script src="/assets/confirm.js?v=${ASSET_V}" defer></script><script src="/assets/msel.js?v=${ASSET_V}" defer></script><script src="/assets/specpick.js?v=${ASSET_V}" defer></script><script src="/assets/insertpicker.js?v=${ASSET_V}" defer></script><script src="/assets/runsfilter.js?v=${ASSET_V}" defer></script><script src="/assets/location.js?v=${ASSET_V}" defer></script><script src="/assets/pwsettings.js?v=${ASSET_V}" defer></script><script src="/assets/nextrun.js?v=${ASSET_V}" defer></script><script src="/assets/board.js?v=${ASSET_V}" defer></script>${selfRum.key ? `<script async src="/rum.js" data-key="${selfRum.key}"></script>` : ''}</body></html>`;
+${scripts.map(asset).join('')}${selfRum.key ? `<script async src="/rum.js" data-key="${selfRum.key}"></script>` : ''}</body></html>`;
 }

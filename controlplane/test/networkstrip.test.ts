@@ -54,7 +54,6 @@ describe('the network of a run, beside its steps and timings', () => {
       },
     });
     const page = (await get(`/checks/${ids.web}`)).body;
-    assertLacks(page, '.netstrip'); // the path is on this page, in its own section: a summary of it above would say everything twice
     assertHas(page, '#network [data-runpart="network"] .pr');
     const chips = select(page, '#network .pr-sum span').map((e) => e.text);
     assert.ok(
@@ -92,7 +91,7 @@ describe('the network of a run, beside its steps and timings', () => {
 
   it('is not there for a run that has no path', async () => {
     await runCheck(ctx, 'bare', { duration_ms: 100, data: { status_code: 200 } });
-    assertLacks((await get(`/checks/${ids.bare}`)).body, '.netstrip');
+    assertLacks((await get(`/checks/${ids.bare}`)).body, '#network .pr');
   });
 
   it('says the destination is reachable when the check passed and only the trace was ignored', async () => {
@@ -108,15 +107,5 @@ describe('the network of a run, beside its steps and timings', () => {
     const section = (await get(`/checks/${ids.web}`)).body.split('id="network"')[1] ?? '';
     const note = section.split('id="runs"')[0];
     assert.match(note, /check itself succeeded, so the destination is reachable/);
-  });
-
-  it('is in the run details the browser view fetches for each run it opens', async () => {
-    const uid = (
-      await ctx.db.query(`SELECT uid FROM runs WHERE check_id = $1 ORDER BY ts DESC LIMIT 1`, [
-        ids.web,
-      ])
-    ).rows[0].uid;
-    const frag = (await get(`/checks/${ids.web}/run-details?uid=${uid}`)).body;
-    assert.match(frag, /class="card tight netstrip"/);
   });
 });

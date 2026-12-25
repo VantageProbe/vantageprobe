@@ -28,7 +28,7 @@ export async function runExtras(
   ).rows;
   const why =
     run.check_id && run.agent_uuid
-      ? await explainRun(db, run.check_id, run.agent_uuid, run.uid).catch(() => '')
+      ? await explainRun(db, run.check_id, run.uid).catch(() => '')
       : '';
   const changes = run.check_id
     ? await recentChangesText(db, orgId, run.check_id, 60).catch(() => '')

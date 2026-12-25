@@ -8,17 +8,17 @@
 //	TESTS_DIR     directory holding Playwright specs        (default /app/tests)
 //	HOST_NAME     the name of the server this runs on, which an unnamed agent takes as its name (default: the machine's hostname)
 //	SPOOL_DIR     where results wait if the control plane is unreachable (default ./spool)
+//	SPOOL_MAX_MB  how much of them may wait there; the oldest are dropped first (default 256)
+//	SPOOL_EVIDENCE_MAX_MB the same for their videos, traces and screenshots (default 256)
 //	BROWSER_SLOTS concurrent browser checks                 (default 1: two browsers at once slow each other down)
 //	MAX_CONCURRENT concurrent non-browser checks            (default 20)
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -26,7 +26,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,6 +85,16 @@ type Result struct {
 	// ClockOffsetMs is how far the control plane's clock was ahead of this one when the result was made (its clock minus
 	// ours), so the control plane can place the run on its own clock; absent until the agent has heard from it once.
 	ClockOffsetMs *int64 `json:"clock_offset_ms,omitempty"`
+	// PathPending says that the network path of this run is still being measured, and follows as an Addition.
+	PathPending bool `json:"path_pending,omitempty"`
+
+	late *late // what is still being measured (see pathcache.go); nil when nothing is
+}
+
+// Addition is what follows a result that said path_pending: the data it lacked. It is sent in the same list as results.
+type Addition struct {
+	JobID int64           `json:"job_id"`
+	Adds  json.RawMessage `json:"adds"`
 }
 
 // runOutput is what a runner returns; artifactPath (a .tar.gz) is optional.
@@ -104,9 +113,8 @@ type Agent struct {
 	api        *http.Client // short requests
 	poll       *http.Client // long-poll requests
 	browserSem chan struct{}
-	skew       clockSkew          // how far this clock is from the control plane's (the server's Date header, on every request)
-	feat       features           // what the control plane said it understands (heartbeat reply): gzip bodies, batched results
-	batchIn    chan pendingResult // finished results waiting to be sent together (see batch.go)
+	skew       clockSkew // how far this clock is from the control plane's (the server's Date header, on every request)
+	feat       features  // what the control plane said it understands (heartbeat reply)
 	otherSem   chan struct{}
 	manualSem  chan struct{} // on-demand tests (Run now), of any kind: a person is waiting for them
 	testsMu    sync.RWMutex  // browser runs read-lock; git sync write-locks
@@ -115,6 +123,11 @@ type Agent struct {
 	syncKick      chan chan struct{}
 	noDirectUntil atomic.Int64  // until then, do not offer evidence straight to the object store (the control plane said it does not take it)
 	ch            *agentChannel // the open connection to the control plane, when there is one (see channel.go)
+	work          *work         // what it has been handed and not answered yet (see jobs.go)
+	out           *outbox       // the results on their way to the control plane (see outbox.go)
+	archives      chan struct{} // hears of evidence that has to wait (see evidence.go)
+	link          link          // whether the control plane can be reached (see link.go)
+	noJobs        trouble       // it can, but hands out no jobs
 }
 
 // refreshTests asks the sync loop to sync now and waits for it, so a check created right after a
@@ -198,8 +211,9 @@ func newAgent() (*Agent, error) {
 		browserSem: make(chan struct{}, envInt("BROWSER_SLOTS", 1)),
 		otherSem:   make(chan struct{}, envInt("MAX_CONCURRENT", 20)),
 		manualSem:  make(chan struct{}, envInt("MANUAL_SLOTS", 2)),
-		batchIn:    make(chan pendingResult),
 		ch:         newAgentChannel(),
+		work:       newWork(),
+		archives:   make(chan struct{}, 1),
 	}
 	// The spool holds results before the control plane has scrubbed them (and, on a laptop, other people can log in): only this user may read it.
 	if err := os.MkdirAll(a.spoolDir, 0o700); err != nil {
@@ -211,6 +225,7 @@ func newAgent() (*Agent, error) {
 		// sent at once are lost, and the container's health check fails until the folder is fixed.
 		log.Printf("the spool folder %s cannot be written by %s (%v), so results are lost while the control plane is out of reach. A volume made by an older image belongs to root: run once  docker run --rm -u 0 -v <volume>:/spool --entrypoint chown <image> -R 1001:1001 /spool", a.spoolDir, currentUser(), shortErr(err))
 	}
+	a.out = newOutbox(a.spoolDir, a.work)
 	return a, nil
 }
 
@@ -231,48 +246,10 @@ func getenv(k, def string) string {
 	return def
 }
 
-// call performs an authenticated JSON request. It returns the HTTP status.
-func (a *Agent) call(ctx context.Context, c *http.Client, method, path string, in, out any) (int, error) {
-	var body io.Reader
-	gzipped := false
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return 0, err
-		}
-		if a.feat.gzip.Load() {
-			if z, ok := gzipBody(b); ok {
-				b, gzipped = z, true
-			}
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, a.controlURL+path, body)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	req.Header.Set("Content-Type", "application/json")
-	if gzipped {
-		req.Header.Set("Content-Encoding", "gzip")
-	}
-	sent := time.Now()
-	resp, err := c.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	a.skew.observeHeader(sent, time.Now(), resp.Header)
-	if out != nil && resp.StatusCode == http.StatusOK {
-		return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode, nil
-}
-
 func (a *Agent) heartbeatLoop(ctx context.Context) {
 	where := whereAmI(ctx) // once, at start: the cloud region it runs in, and any location it was given
 	var systemSent time.Time
+	var refused trouble
 	for {
 		var reply struct {
 			Features []string `json:"features"`
@@ -293,20 +270,20 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		if e := echoReport(); e != nil {
 			body["echo"] = e
 		}
-		code, err := a.call(ctx, a.api, "POST", "/api/v1/agent/heartbeat", body, &reply)
-		if err == nil && code == http.StatusOK {
+		r, err := a.request(ctx, a.api, "POST", "/api/v1/agent/heartbeat", body, &reply)
+		switch {
+		case err == nil && r.code == http.StatusOK:
 			a.markAlive()
 			if _, sent := body["system"]; sent {
 				systemSent = time.Now()
 			}
-		}
-		if err != nil && ctx.Err() == nil {
-			log.Printf("heartbeat: %v", err)
-		} else if err == nil {
 			a.feat.set(reply.Features)
 			adoptTeamKey(reply.EchoKey)
+			refused.over("the control plane takes heartbeats again")
+		case r.again == nil && ctx.Err() == nil: // (otherwise the log has heard of it)
+			refused.is("the control plane takes no heartbeats, so it may show this agent as offline: %s", r)
 		}
-		if !sleepCtx(ctx, 30*time.Second) {
+		if !sleepUnless(ctx, 30*time.Second, r.again) {
 			return
 		}
 	}
@@ -325,89 +302,30 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// Run polls for jobs until ctx is cancelled.
+// Run takes jobs from the control plane and runs them until ctx is cancelled. It returns when the control plane has every result, or it is on
+// disk.
 func (a *Agent) Run(ctx context.Context) {
-	var wg sync.WaitGroup
 	go a.heartbeatLoop(ctx)
 	go a.gitSyncLoop(ctx)
 	go a.trustSyncLoop(ctx)
-	go a.drainSpoolLoop(ctx)
-	go a.batchLoop(ctx)
+	go a.evidenceLoop(ctx)
+	sending, stopSending := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSending()
+	context.AfterFunc(ctx, func() { time.AfterFunc(stopGrace, stopSending) }) // what is finished by then still goes out
+	var sender sync.WaitGroup
+	sender.Go(func() { a.sendLoop(sending) })
 	if a.ch != nil {
 		a.ch.tests = func() { a.refreshTests(ctx) }
 		go a.channelLoop(ctx)
 	}
 	a.releaseAll(ctx)
-	backoff := time.Second
-	for ctx.Err() == nil {
-		var job Job
-		// While every browser slot is taken the control plane keeps browser tests queued for us, and we look again sooner
-		// so the next one starts as soon as the slot is free.
-		path := "/api/v1/agent/jobs/next?wait=25"
-		browserFull := len(a.browserSem) >= cap(a.browserSem)
-		otherFull := len(a.otherSem) >= cap(a.otherSem)
-		switch {
-		case browserFull && otherFull:
-			// Nothing could start, and a job leased now would only wait with its lease running: wait for a slot instead.
-			sleepCtx(ctx, 500*time.Millisecond)
-			continue
-		case browserFull:
-			path = "/api/v1/agent/jobs/next?wait=3&browser=0"
-		case otherFull:
-			path = "/api/v1/agent/jobs/next?wait=3&only=browser"
-		}
-		code, err := a.call(ctx, a.poll, "GET", path, nil, &job)
-		switch {
-		case err != nil:
-			if ctx.Err() != nil {
-				continue // shutting down: the loop condition ends it, and there is no job to run
-			}
-			log.Printf("poll: %v (retry in %s)", err, backoff)
-			sleepCtx(ctx, backoff)
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
-			continue
-		case code == http.StatusNoContent:
-			backoff = time.Second
-			continue
-		case code == http.StatusUnauthorized || code == http.StatusForbidden:
-			log.Printf("poll: control plane rejected our token (HTTP %d); retrying in 30s", code)
-			sleepCtx(ctx, 30*time.Second)
-			continue
-		case code != http.StatusOK:
-			sleepCtx(ctx, backoff)
-			continue
-		}
-		backoff = time.Second
-		if job.Record != nil {
-			wg.Add(1)
-			go func(r recordReq) {
-				defer wg.Done()
-				a.runRecording(ctx, r)
-			}(*job.Record)
-			continue
-		}
-		sem := a.otherSem
-		if job.Check.Type == "browser" {
-			sem = a.browserSem
-		}
-		if job.Manual && a.manualSem != nil && job.Check.Type != "browser" {
-			sem = a.manualSem // a person is watching: never queue behind scheduled checks (a browser test still takes the one browser slot)
-		}
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			continue
-		}
-		wg.Add(1)
-		go func(j Job) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			a.execute(ctx, j)
-		}(job)
-	}
-	wg.Wait()
+	var asking sync.WaitGroup
+	asking.Go(func() { a.takeChecks(ctx) })
+	asking.Go(func() { a.takeBrowserTests(ctx) })
+	asking.Wait()
+	a.work.running.Wait()
+	stopSending()
+	sender.Wait()
 }
 
 // killedByTimeout reports whether an error is only the way a check stopped when its time ran out:
@@ -424,7 +342,8 @@ func killedByTimeout(msg string) bool {
 	return false
 }
 
-func (a *Agent) execute(ctx context.Context, j Job) {
+// perform runs a job. It is false when there is nothing to report: a person cancelled it, or the agent is stopping and cut it short.
+func (a *Agent) perform(ctx context.Context, j Job) (res Result, artifact string, ok bool) {
 	timeout := time.Duration(j.Check.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 60 * time.Second
@@ -459,9 +378,9 @@ func (a *Agent) execute(ctx context.Context, j Job) {
 		if out.ArtifactPath != "" {
 			os.Remove(out.ArtifactPath)
 		}
-		return
+		return res, "", false
 	}
-	res := out.Result
+	res = out.Result
 	res.Retries = used
 	res.JobID, res.StartedAt = j.JobID, start.UTC()
 	if ms, ok := a.skew.get(); ok {
@@ -487,234 +406,18 @@ func (a *Agent) execute(ctx context.Context, j Job) {
 		// takes its place.
 		log.Printf("job %d %s %s interrupted by shutdown; not reported", j.JobID, j.Check.Type, j.Check.Slug)
 		a.release(j.JobID)
-		return
+		return res, "", false
 	}
 	log.Printf("job %d %s %s -> %s (%dms)", j.JobID, j.Check.Type, j.Check.Slug, res.Status, res.DurationMs)
-	a.deliver(ctx, res, out.ArtifactPath)
-}
-
-// deliver posts a result (and optional artifacts). If the control plane can't be
-// reached, the result is spooled to disk and retried later.
-func (a *Agent) deliver(ctx context.Context, res Result, artifact string) {
-	// A result without evidence goes in the next batch when the control plane takes batches; one
-	// with evidence is posted alone.
-	if artifact == "" && a.batchIn != nil && a.feat.batch.Load() {
-		if a.submitBatched(ctx, res) {
-			return
-		}
-		a.spool(res, artifact)
-		return
-	}
-	if a.tryDeliver(ctx, res, artifact) {
-		if artifact != "" {
-			os.Remove(artifact)
-		}
-		return
-	}
-	a.spool(res, artifact)
-}
-
-func (a *Agent) tryDeliver(ctx context.Context, res Result, artifact string) bool {
-	for i := 0; i < 3; i++ {
-		code, err := a.call(ctx, a.api, "POST", "/api/v1/agent/results", res, nil)
-		switch {
-		case err == nil && code >= 200 && code < 300:
-			if artifact != "" && !a.uploadArtifacts(ctx, res.JobID, artifact) {
-				a.keepEvidence(res.JobID, artifact)
-			}
-			return true
-		case err == nil && (code == http.StatusConflict || code == http.StatusGone || code == http.StatusNotFound):
-			log.Printf("job %d no longer valid on the control plane (HTTP %d); dropping result", res.JobID, code)
-			return true
-		}
-		if ctx.Err() != nil {
-			return false
-		}
-		sleepCtx(ctx, time.Duration(i+1)*2*time.Second)
-	}
-	return false
-}
-
-func (a *Agent) uploadArtifacts(ctx context.Context, jobID int64, path string) bool {
-	if time.Now().Unix() >= a.noDirectUntil.Load() {
-		err := a.uploadDirect(ctx, jobID, path)
-		if err == nil {
-			return true
-		}
-		if errors.Is(err, errNoDirect) {
-			a.noDirectUntil.Store(time.Now().Add(10 * time.Minute).Unix()) // it takes the archive; ask again later in case that changed
-		} else {
-			log.Printf("job %d: direct evidence upload failed (%v); sending through the control plane", jobID, err)
-		}
-		if ctx.Err() != nil {
-			return false
-		}
-	}
-	for i := 0; i < 3; i++ {
-		f, err := os.Open(path)
-		if err != nil {
-			return true // the file is gone; nothing to retry
-		}
-		req, _ := http.NewRequestWithContext(ctx, "POST",
-			fmt.Sprintf("%s/api/v1/agent/results/%d/artifacts", a.controlURL, jobID), f)
-		req.Header.Set("Authorization", "Bearer "+a.token)
-		req.Header.Set("Content-Type", "application/gzip")
-		resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
-		f.Close()
-		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode < 300 {
-				return true
-			}
-		}
-		if !sleepCtx(ctx, time.Duration(i+1)*2*time.Second) {
-			return false
-		}
-	}
-	log.Printf("job %d: artifact upload failed; keeping the evidence to retry", jobID)
-	return false
-}
-
-// keepEvidence moves an archive whose upload failed into the spool, named for its job, so
-// drainEvidence can try again. The result itself was already delivered.
-func (a *Agent) keepEvidence(jobID int64, artifact string) {
-	if !makeRoomForEvidence(a.spoolDir, artifact, evidenceSpoolMax()) {
-		log.Printf("job %d: evidence is larger than the spool allows; dropping it", jobID)
-		return
-	}
-	dst := filepath.Join(a.spoolDir, fmt.Sprintf("%d-%d.evidence", jobID, time.Now().UnixNano()))
-	_ = os.Chmod(artifact, 0o600)
-	if err := os.Rename(artifact, dst); err != nil {
-		log.Printf("job %d: could not keep evidence: %v", jobID, err)
-	}
-}
-
-// evidenceSpoolMax is how many bytes of kept evidence the spool holds (SPOOL_EVIDENCE_MAX_MB, default 256).
-func evidenceSpoolMax() int64 {
-	mb, err := strconv.ParseInt(getenv("SPOOL_EVIDENCE_MAX_MB", "256"), 10, 64)
-	if err != nil || mb < 1 {
-		mb = 256
-	}
-	return mb << 20
-}
-
-// makeRoomForEvidence removes the oldest kept archives until incoming fits within max, and says whether it can.
-func makeRoomForEvidence(dir, incoming string, max int64) bool {
-	in, err := os.Stat(incoming)
-	if err != nil {
-		return false
-	}
-	if in.Size() > max {
-		os.Remove(incoming)
-		return false
-	}
-	files, _ := filepath.Glob(filepath.Join(dir, "*.evidence"))
-	type kept struct {
-		path string
-		size int64
-		mod  time.Time
-	}
-	var all []kept
-	total := in.Size()
-	for _, f := range files {
-		if st, err := os.Stat(f); err == nil {
-			all = append(all, kept{f, st.Size(), st.ModTime()})
-			total += st.Size()
-		}
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].mod.Before(all[j].mod) })
-	for _, k := range all {
-		if total <= max {
-			break
-		}
-		if os.Remove(k.path) == nil {
-			total -= k.size
-			log.Printf("evidence spool is full: dropped the oldest kept archive %s", filepath.Base(k.path))
-		}
-	}
-	return total <= max
-}
-
-// drainEvidence retries kept archives. One that is still refused after a day is dropped, so a
-// permanently rejected upload cannot fill the disk.
-func (a *Agent) drainEvidence(ctx context.Context) {
-	files, _ := filepath.Glob(filepath.Join(a.spoolDir, "*.evidence"))
-	for _, f := range files {
-		var jobID int64
-		if _, err := fmt.Sscanf(filepath.Base(f), "%d-", &jobID); err != nil {
-			os.Remove(f)
-			continue
-		}
-		if a.uploadArtifacts(ctx, jobID, f) {
-			os.Remove(f)
-			continue
-		}
-		if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
-			log.Printf("job %d: evidence still not accepted after a day; dropping it", jobID)
-			os.Remove(f)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
-}
-
-// ---- disk spool -------------------------------------------------------------
-
-func (a *Agent) spool(res Result, artifact string) {
-	base := filepath.Join(a.spoolDir, fmt.Sprintf("%d-%d", res.JobID, time.Now().UnixNano()))
-	b, _ := json.Marshal(res)
-	if err := os.WriteFile(base+".json", b, 0o600); err != nil {
-		log.Printf("spool write failed: %v", err)
-		return
-	}
-	if artifact != "" {
-		_ = os.Chmod(artifact, 0o600)
-		if err := os.Rename(artifact, base+".tar.gz"); err != nil {
-			log.Printf("spool artifact move failed: %v", err)
-		}
-	}
-	log.Printf("job %d: control plane unreachable, result spooled", res.JobID)
-}
-
-func (a *Agent) drainSpoolLoop(ctx context.Context) {
-	for sleepCtx(ctx, 20*time.Second) {
-		a.drainSpool(ctx)
-		a.drainEvidence(ctx)
-	}
-}
-
-func (a *Agent) drainSpool(ctx context.Context) {
-	files, _ := filepath.Glob(filepath.Join(a.spoolDir, "*.json"))
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		var res Result
-		if json.Unmarshal(b, &res) != nil {
-			os.Remove(f)
-			continue
-		}
-		art := strings.TrimSuffix(f, ".json") + ".tar.gz"
-		if _, err := os.Stat(art); err != nil {
-			art = ""
-		}
-		if a.tryDeliver(ctx, res, art) {
-			os.Remove(f)
-			if art != "" {
-				os.Remove(art)
-			}
-			log.Printf("spooled result for job %d delivered", res.JobID)
-		} else {
-			return // still unreachable; try again next tick
-		}
-	}
+	return res, out.ArtifactPath, true
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == jailCommand {
+		os.Exit(runJailed(os.Args[2:])) // starts a browser test; see testjail.go
+	}
 	netRawHeld := raiseNetRaw() // before anything opens a socket, and for the subcommands too
+	hideProcess()
 	ceiling = applyResourceCeiling(os.Getenv, int(parseCgroupLimit(readFile("/sys/fs/cgroup/memory.max"))))
 	if len(os.Args) > 1 && os.Args[1] == "probe" {
 		// One run of the endpoint collectors on this machine, printed as JSON: what an endpoint
@@ -795,6 +498,10 @@ func main() {
 	defer stop()
 	log.Printf("agent %s starting; control plane %s", version, a.controlURL)
 	setupIsolation(getenv, netRawHeld)
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		t.MaxIdleConnsPerHost = 8            // it talks to the control plane on several at once; Go keeps two, and would open the others anew every time
+		t.IdleConnTimeout = 50 * time.Second // before a load balancer or the control plane closes them (often after 60), just when one is used
+	}
 	setupTrust(a.spoolDir)
 	logProxy()
 	startEcho(ctx)
@@ -872,7 +579,7 @@ func (a *Agent) runAttempt(ctx context.Context, j Job) runOutput {
 	if err := refuseDenied(ctx, j.Check, realNetProbe()); err != nil {
 		return failed(err)
 	}
-	finishPath := startNetworkPath(j.Check) // measured while the check runs
+	network := startNetwork(j.Check) // measured while the check runs
 	ctx, reached := withRemote(ctx)
 	switch j.Check.Type {
 	case "http":
@@ -928,10 +635,7 @@ func (a *Agent) runAttempt(ctx context.Context, j Job) runOutput {
 	default:
 		out.Result = Result{Status: "failed", Error: fmt.Sprintf("unsupported check type %q", j.Check.Type)}
 	}
-	out = withRemoteAddr(out, *reached)
-	out = withProxyMetrics(j.Check, out)
-	out = finishPath(out)
-	return out
+	return network.finish(withRemoteAddr(out, *reached))
 }
 
 // withRemoteAddr adds the address the check's connection reached to its result as remote_addr, unless the check said it itself.
@@ -973,27 +677,4 @@ func (a *Agent) runWithRetries(ctx context.Context, j Job) (runOutput, int) {
 		}
 	}
 	return out, used
-}
-
-// release tells the control plane this agent will not answer a job it holds, so the check is scheduled again now rather than when the
-// lease runs out. It is a courtesy: on any failure the lease expiry does the same later. It does not use the stopping context.
-func (a *Agent) release(jobID int64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if _, err := a.call(ctx, a.api, "POST", "/api/v1/agent/jobs/"+itoa(jobID)+"/release", struct{}{}, nil); err != nil {
-		log.Printf("job %d: could not give the job back: %v", jobID, err)
-	}
-}
-
-// releaseAll tells the control plane this agent has just started, so it holds no jobs: anything still leased to it is from a process that
-// died, and its checks can run again now instead of when each lease runs out. A failure is ignored; the leases expire on their own.
-func (a *Agent) releaseAll(ctx context.Context) {
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	var r struct {
-		Released int `json:"released"`
-	}
-	if code, err := a.call(cctx, a.api, "POST", "/api/v1/agent/jobs/release-all", struct{}{}, &r); err == nil && code == http.StatusOK && r.Released > 0 {
-		log.Printf("gave back %d job(s) a previous run of this agent left leased", r.Released)
-	}
 }

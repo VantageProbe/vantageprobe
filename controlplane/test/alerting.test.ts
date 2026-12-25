@@ -1,7 +1,19 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, VIEWER, addCheckVia, enc, form, makeApp, runCheck, type TestCtx } from './helpers';
-import { renderTemplate } from '../src/alerts';
+import {
+  ADMIN,
+  VIEWER,
+  addCheckVia,
+  done,
+  enc,
+  form,
+  makeApp,
+  runCheck,
+  type TestCtx,
+} from './helpers';
+import { remindTick } from '../src/alertremind';
+import { renderTemplate } from '../src/alertrules';
+import { anomalyLimit, baselineFor } from '../src/baselines';
 import { requestFor } from '../src/notify';
 import { sha256 } from '../src/auth';
 
@@ -22,16 +34,19 @@ describe('alerting: channels, templates, filter, remind, acknowledge, mute', () 
       headers: { ...headers, ...form },
       payload: enc(payload),
     });
+  const fetch = async (url: string, init: { headers: Record<string, string>; body: string }) => {
+    calls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+  /** What the reminder timer does: how many reminders and escalations it made. */
+  const remind = () => done(remindTick({ db: ctx.db, cfg: ctx.cfg, fetch }));
   const chan = async (name: string) =>
     (await ctx.db.query('SELECT id FROM alert_channels WHERE name = $1', [name])).rows[0].id;
   const rule = (name: string) =>
     ctx.db.query('SELECT * FROM alert_rules WHERE name = $1', [name]).then((r) => r.rows[0]);
   before(async () => {
     calls = [];
-    ctx = await makeApp({}, async (url, init) => {
-      calls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
-      return { ok: true, status: 200 };
-    });
+    ctx = await makeApp({}, fetch);
     await ctx.db.query(
       `INSERT INTO api_tokens (org_id, name, token_hash, role, created_by) VALUES ((SELECT id FROM orgs WHERE slug = 'main'), 'al', $1, 'admin', 'test')`,
       [sha256('cs_al')],
@@ -216,14 +231,19 @@ describe('alerting: channels, templates, filter, remind, acknowledge, mute', () 
     const hook = () => calls.filter((c) => c.url.includes('hooks.test'));
     assert.equal(hook().length, 1);
     await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
-    assert.equal(hook().length, 1, 'not yet due');
+    assert.equal(await remind(), 0, 'not yet due');
+    assert.equal(hook().length, 1);
     await ctx.db.query(
-      `UPDATE alert_state SET last_notified = now() - interval '11 minutes' WHERE state = 'firing'`,
+      `UPDATE alert_state SET since = now() - interval '12 minutes', last_notified = now() - interval '11 minutes' WHERE state = 'firing'`,
     );
-    await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
+    assert.equal(await remind(), 1, 'by the clock: no new result is needed');
     assert.equal(hook().length, 2);
     assert.equal(hook()[1].body.reminder, true);
-    assert.match(hook()[1].body.message, /STILL FIRING/);
+    assert.match(
+      hook()[1].body.message,
+      /^\[STILL FIRING\] remind: Site from local: failed\. It has lasted 12 min so far\. X\. http:\/\/cp\.test\/alerts\/state\//,
+    );
+    assert.equal(await remind(), 0, 'and not again before the next one is due');
     const f = (await ctx.app.inject({ method: 'GET', url: '/api/v1/org/alerts', headers: api }))
       .json()
       .firing.find((x: any) => x.rule === 'remind');
@@ -250,10 +270,10 @@ describe('alerting: channels, templates, filter, remind, acknowledge, mute', () 
       'already acknowledged',
     );
     await ctx.db.query(
-      `UPDATE alert_state SET last_notified = now() - interval '2 hours' WHERE state = 'firing'`,
+      `UPDATE alert_state SET last_notified = now() - interval '2 hours', reminded_at = NULL WHERE state = 'firing'`,
     );
-    await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
-    assert.equal(hook().length, 2, 'acknowledged: no more reminders');
+    assert.equal(await remind(), 0, 'acknowledged: no more reminders');
+    assert.equal(hook().length, 2);
     assert.match(
       (await ctx.app.inject({ method: 'GET', url: '/alerts', headers: ADMIN })).body,
       /acknowledged by admin/,
@@ -300,24 +320,32 @@ describe('alerting: channels, templates, filter, remind, acknowledge, mute', () 
       escalate_after_minutes: '30',
     });
     await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
+    const hook = () => calls.filter((c) => c.url.includes('hooks.test'));
     const teams = () => calls.filter((c) => c.url.includes('outlook'));
     assert.equal(teams().length, 0);
-    await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
-    assert.equal(teams().length, 0, 'not due yet');
+    assert.equal(await remind(), 0, 'not due yet');
     await ctx.db.query(
       `UPDATE alert_state SET since = now() - interval '31 minutes' WHERE state = 'firing'`,
     );
-    await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
+    assert.equal(await remind(), 1);
     assert.equal(teams().length, 1);
-    assert.match(teams()[0].body.text, /ESCALATED/);
-    await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
-    assert.equal(teams().length, 1, 'only once');
+    assert.match(
+      teams()[0].body.text,
+      /^\\\[ESCALATED\\\] esc: Site from local\. It has been firing for 31 min and nobody has acknowledged it\./,
+    );
+    assert.equal(await remind(), 0, 'only once');
+    assert.equal(hook().length, 1, 'the first channel does not hear of it');
     assert.equal(
       (await ctx.db.query(`SELECT count(*)::int AS n FROM alert_events WHERE state = 'escalated'`))
         .rows[0].n,
       1,
     );
     await runCheck(ctx, 'site', { status: 'passed' });
+    assert.equal(teams().length, 2, 'who was called in also hears that it is over');
+    assert.match(
+      teams()[1].body.text,
+      /^\\\[RESOLVED\\\] esc: Site from local\. It lasted 31 min\./,
+    );
     // acknowledged in time: no escalation
     await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
     const f = (await ctx.app.inject({ method: 'GET', url: '/api/v1/org/alerts', headers: api }))
@@ -332,8 +360,8 @@ describe('alerting: channels, templates, filter, remind, acknowledge, mute', () 
     await ctx.db.query(
       `UPDATE alert_state SET since = now() - interval '31 minutes' WHERE state = 'firing'`,
     );
-    await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
-    assert.equal(teams().length, 1, 'acknowledged: no second escalation');
+    assert.equal(await remind(), 0, 'acknowledged: no second escalation');
+    assert.equal(teams().length, 2);
   });
 });
 
@@ -371,7 +399,6 @@ describe('alert rules against a baseline', () => {
     );
 
   it('learns what is normal, with a spread, and says nothing until it has enough history', async () => {
-    const { baselineFor, anomalyLimit } = await import('../src/alerts');
     assert.equal(await baselineFor(ctx.db, checkId, agentId), null);
     await history(60);
     const b = (await baselineFor(ctx.db, checkId, agentId))!;
@@ -429,7 +456,7 @@ describe('alert rules against a baseline', () => {
     assert.equal(calls.length, 1);
     assert.match(
       calls[0].body.message,
-      /slower than usual for 2 run\(s\): normally about 1\d\d ms for the last 14 days, now 950 ms/,
+      /^\[FIRING\] Unusually slow: Site from local: slower than usual for 2 runs in a row \(now 950 ms; about 1\d\d ms is normal\)\./,
     );
     await runCheck(ctx, 'site', { duration_ms: 110 });
     assert.equal(calls.length, 2);

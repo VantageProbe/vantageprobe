@@ -335,9 +335,10 @@ class Agents(unittest.TestCase):
         self.assertIs(c["securityContext"]["allowPrivilegeEscalation"], False)
 
     def test_the_browser_sandbox_and_seccomp_profile_are_passed_through(self):
-        values = merge(BASE, {"agents": [{"name": "a", "token": "t"}], "agentDefaults": {"browserSandbox": "on", "seccompProfile": {"type": "Localhost", "localhostProfile": "vantageprobe/agent-seccomp.json"}}})
+        values = merge(BASE, {"agents": [{"name": "a", "token": "t"}], "agentDefaults": {"browserSandbox": "on", "testIsolation": "on", "seccompProfile": {"type": "Localhost", "localhostProfile": "vantageprobe/agent-seccomp.json"}}})
         c = named(render(values=values), "Deployment", "t-vantageprobe-agent-a")["spec"]["template"]["spec"]["containers"][0]
         self.assertEqual({e["name"]: e.get("value") for e in c["env"]}["BROWSER_SANDBOX"], "on")
+        self.assertEqual({e["name"]: e.get("value") for e in c["env"]}["TEST_ISOLATION"], "on")
         self.assertEqual(c["securityContext"]["seccompProfile"], {"type": "Localhost", "localhostProfile": "vantageprobe/agent-seccomp.json"})
 
     def test_the_agent_only_install_has_no_control_plane_parts(self):

@@ -1,8 +1,15 @@
 import type { Db } from './db';
 import type { Config } from './config';
-import { type ExternalRef, resolveForJob as resolveSecrets, secretRefs } from './secrets';
+import {
+  type ExternalRef,
+  type SecretValues,
+  loadSecretValues,
+  secretRefs,
+  substituteSecrets,
+} from './secrets';
 import { deployedSecretRefs } from './testsecrets';
 import { proxyByName } from './proxyprofiles';
+import { type BrowserSettings, jobConfig, teamBrowserSettings } from './browsersettings';
 
 /**
  * Variables and environments. {{var.NAME}} in a check's target or config is replaced, when an agent
@@ -41,7 +48,7 @@ export const substituteVars = (v: unknown, vars: Map<string, string>): unknown =
 
 /** Every variable as this environment sees it: its own override, otherwise the default. */
 export async function loadVars(
-  db: Db,
+  db: Pick<Db, 'query'>,
   orgId: string,
   envId: string | null,
 ): Promise<{ vars: Map<string, string>; envName: string | null }> {
@@ -289,28 +296,88 @@ export async function environmentByName(
   );
 }
 
-/** What an agent receives for a leased job: variables first, then secrets (so a variable may point at a secret). */
-export async function resolveJob(
-  db: Db,
-  cfg: Config,
-  orgId: string,
-  check: { type: string; target: string; config: unknown; environment_id?: string | null },
-): Promise<{
+/**
+ * What a team's jobs are filled in with: its variables, secrets, saved proxies and browser defaults. Each is read from the database at most
+ * once for as long as the object lives, which is one request: handing out or taking in fifty jobs reads them once, not fifty times.
+ */
+export class TeamValues {
+  private envs = new Map<string, ReturnType<typeof loadVars>>();
+  private proxies = new Map<string, Promise<string | undefined>>();
+  private settings?: Promise<BrowserSettings>;
+  private slug?: Promise<string>;
+  private known = new Map<string, { value?: string; external?: ExternalRef }>();
+
+  constructor(
+    readonly db: Pick<Db, 'query'>,
+    readonly cfg: Config,
+    readonly orgId: string,
+  ) {}
+
+  vars(envId: string | null): ReturnType<typeof loadVars> {
+    const key = envId ?? '';
+    const got = this.envs.get(key) ?? loadVars(this.db, this.orgId, envId);
+    this.envs.set(key, got);
+    return got;
+  }
+
+  proxy(name: string): Promise<string | undefined> {
+    const got = this.proxies.get(name) ?? proxyByName(this.db, this.orgId, name);
+    this.proxies.set(name, got);
+    return got;
+  }
+
+  browserSettings(): Promise<BrowserSettings> {
+    this.settings ??= teamBrowserSettings(this.db, this.orgId);
+    return this.settings;
+  }
+
+  orgSlug(): Promise<string> {
+    this.slug ??= this.db
+      .query<{ slug: string }>('SELECT slug FROM orgs WHERE id = $1', [this.orgId])
+      .then((r) => r.rows[0]?.slug ?? '');
+    return this.slug;
+  }
+
+  /** The values of these secrets. Ask for the names of several jobs together first: what is known already is not read again. */
+  async secrets(names: Iterable<string>): Promise<SecretValues> {
+    const want = [...new Set(names)];
+    const unread = want.filter((n) => !this.known.has(n));
+    if (unread.length) {
+      const got = await loadSecretValues(this.db, this.cfg, this.orgId, unread);
+      for (const n of unread)
+        this.known.set(n, { value: got.values.get(n), external: got.external.get(n) });
+    }
+    const values = new Map<string, string>();
+    const external = new Map<string, ExternalRef>();
+    for (const n of want) {
+      const k = this.known.get(n);
+      if (k?.value !== undefined) values.set(n, k.value);
+      if (k?.external) external.set(n, k.external);
+    }
+    return { values, missing: want.filter((n) => !values.has(n)), external };
+  }
+}
+
+interface JobCheck {
+  type: string;
   target: string;
   config: unknown;
-  env: Record<string, string>;
-  missing: string[];
-  external: Record<string, ExternalRef>;
-  missingVars: string[];
-}> {
-  const refs = varRefs(check.target, check.config);
+  environment_id?: string | null;
+}
+
+/**
+ * The first half of filling in a job: the defaults the check leaves open, its variables and its saved proxy. `named` are the secrets a
+ * browser test refers to in its own steps. What is still a placeholder after this is a secret.
+ */
+async function fillIn(team: TeamValues, check: JobCheck) {
   const browser = check.type === 'browser';
-  let target = check.target,
-    config = check.config,
-    missingVars: string[] = [];
+  let target = check.target;
+  let config = check.config;
+  let missingVars: string[] = [];
   const env: Record<string, string> = {};
+  const refs = varRefs(target, config);
   if (refs.size || browser) {
-    const { vars, envName } = await loadVars(db, orgId, check.environment_id ?? null);
+    const { vars, envName } = await team.vars(check.environment_id ?? null);
     if (refs.size) {
       missingVars = [...refs].filter((n) => !vars.has(n));
       target = substituteVars(target, vars) as string;
@@ -331,7 +398,7 @@ export async function resolveJob(
   // a proxy named with @ is the team's saved proxy; it is filled in before secrets so its password can be one
   const px = (config as { proxy?: unknown } | null)?.proxy;
   if (typeof px === 'string' && px.startsWith('@')) {
-    const url = await proxyByName(db, orgId, px.slice(1));
+    const url = await team.proxy(px.slice(1));
     if (url) config = { ...(config as Record<string, unknown>), proxy: url };
     else missingVars.push(`proxy ${px}`);
   }
@@ -339,16 +406,88 @@ export async function resolveJob(
   let named: Set<string> = new Set();
   const spec = (config as { spec?: unknown } | null)?.spec;
   if (browser && typeof spec === 'string' && spec) {
-    const slug = (await db.query('SELECT slug FROM orgs WHERE id = $1', [orgId])).rows[0]?.slug;
-    if (slug) named = await deployedSecretRefs(cfg, slug as string, spec);
+    const slug = await team.orgSlug();
+    if (slug) named = await deployedSecretRefs(team.cfg, slug, spec);
   }
-  const s = await resolveSecrets(db, cfg, orgId, { target, config }, named);
+  return { target, config, env, missingVars, named };
+}
+
+/**
+ * The check as the agent runs it. What the check does not say is filled in: the network path (and the proxy, when there is one) is part of
+ * every check that has one, and a web check gets the team's defaults for how it runs, so the agent needs no setting to be on.
+ */
+async function withDefaults<T extends JobCheck>(team: TeamValues, check: T): Promise<T> {
+  const web = check.type === 'browser' || check.type === 'http' || check.type === 'api';
+  return {
+    ...check,
+    config: jobConfig(
+      check.type,
+      check.config as Record<string, unknown>,
+      web ? await team.browserSettings() : null,
+    ),
+  };
+}
+
+/**
+ * What a result is read with: the check's address and settings as the agent had them, except that secrets are still placeholders, and the
+ * name of every secret the job was given, wherever it is named: the check, a variable, a team default, a saved proxy or the browser test.
+ */
+export async function jobFacts(
+  team: TeamValues,
+  check: JobCheck,
+): Promise<{ target: string; config: unknown; secrets: Set<string> }> {
+  const f = await fillIn(team, await withDefaults(team, check));
+  return {
+    target: f.target,
+    config: f.config,
+    secrets: new Set([...secretRefs(f.target, f.config), ...f.named]),
+  };
+}
+
+/** What an agent receives for a job: variables first, then secrets (so a variable may point at a secret). */
+export interface ResolvedJob {
+  target: string;
+  config: unknown;
+  env: Record<string, string>;
+  missing: string[];
+  external: Record<string, ExternalRef>;
+  missingVars: string[];
+}
+
+/** What an agent receives for the jobs it leases, in the same order: defaults, variables, proxies and secrets filled in. */
+export async function resolveJobs(team: TeamValues, checks: JobCheck[]): Promise<ResolvedJob[]> {
+  const filled = [];
+  for (const c of checks) filled.push(await fillIn(team, await withDefaults(team, c)));
+  await team.secrets(filled.flatMap((f) => [...secretRefs(f.target, f.config), ...f.named])); // one read for all of them
+  const out: ResolvedJob[] = [];
+  for (const f of filled) out.push(await fillSecrets(team, f));
+  return out;
+}
+
+/** The second half: secrets in place of their placeholders. */
+async function fillSecrets(
+  team: TeamValues,
+  f: Awaited<ReturnType<typeof fillIn>>,
+): Promise<ResolvedJob> {
+  const names = new Set([...secretRefs(f.target, f.config), ...f.named]);
+  const s = substituteSecrets(f, await team.secrets(names));
   return {
     target: s.target,
     config: s.config,
-    env: { ...env, ...s.env },
+    env: { ...f.env, ...s.env },
     missing: s.missing,
     external: s.external,
-    missingVars,
+    missingVars: f.missingVars,
   };
+}
+
+/** One check filled in on its own, with the configuration the caller already settled (the recorder, which has no job). */
+export async function resolveJob(
+  db: Db,
+  cfg: Config,
+  orgId: string,
+  check: JobCheck,
+): Promise<ResolvedJob> {
+  const team = new TeamValues(db, cfg, orgId);
+  return fillSecrets(team, await fillIn(team, check));
 }

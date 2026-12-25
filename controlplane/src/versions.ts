@@ -1,6 +1,6 @@
 import type { Db } from './db';
 import { secretRefs } from './secrets';
-import { resolvePausedChecks } from './alerts';
+import { closeEnded } from './alerts';
 
 /**
  * Check version history. Every change to a check's settings (form, API, pause or resume, restore)
@@ -144,8 +144,8 @@ export async function recordVersion(
   for (let attempt = 0; attempt < 3; attempt++) {
     const snap = await snapshotOf(db, orgId, checkId);
     if (!snap) return null;
-    // every change to a check comes through here, pauses included: a paused check's alerts close now rather than at the next sweep
-    if (attempt === 0 && !snap.enabled) await resolvePausedChecks(db, orgId);
+    // every change to a check comes through here, pauses included: an alert that no result can end any more closes now, not at the next sweep
+    if (attempt === 0) await closeEnded(db, orgId);
     const last = (
       await db.query(
         'SELECT version, snapshot FROM check_versions WHERE check_id = $1 ORDER BY version DESC LIMIT 1',

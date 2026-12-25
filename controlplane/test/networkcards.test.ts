@@ -148,6 +148,78 @@ describe('the network section of a run', () => {
     assert.match(html, /The path could not be traced: mtr failed/);
   });
 
+  describe('that waits for its network path', () => {
+    const PROXY = { used: true, address: 'px:3128' };
+    const hops = [hop(1, '192.0.2.1'), hop(2, '203.0.113.9')];
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const cards = (path: unknown[], data: Record<string, unknown>, over: object = {}) => {
+      const r = run(data, { path_pending: true, duration_ms: 800, ...over });
+      assert.equal(hasNetwork({ hops: path }, r), true);
+      return String(networkCards(bits(path), r));
+    };
+    const LOST =
+      /never arrived\. The agent may have been stopped or cut off while it was being measured\./;
+
+    it('says so, and names itself for the page to look again', () => {
+      const html = cards([], {});
+      assert.match(html, /<h2>Network path<\/h2>/);
+      assert.match(html, /data-awaits="job-1"/);
+      assert.match(
+        html,
+        /The network path of this run is still being measured\. This page shows it as soon as it is there\./,
+      );
+      assert.doesNotMatch(html, LOST);
+    });
+
+    it('says it once when the way to the proxy and its numbers are both to come', () => {
+      const html = cards([], { proxy: PROXY });
+      assert.match(html, /<h2>Proxy<\/h2>/);
+      assert.match(html, /px:3128/);
+      assert.doesNotMatch(html, /Probes|Loss/, 'nothing was measured yet');
+      assert.equal(html.match(/still being measured/g)?.length, 1);
+      assert.equal(html.match(/data-awaits/g)?.length, 1);
+    });
+
+    it('shows the path it has while the proxy is still being measured', () => {
+      const html = cards(hops, { proxy: PROXY });
+      assert.match(html, /203\.0\.113\.9/);
+      assert.match(html, /data-awaits="job-1">The proxy is still being measured\./);
+      assert.doesNotMatch(html, /The network path of this run/);
+    });
+
+    it('says after a few minutes that it never came, and is not waited for any more', () => {
+      const late = { ts: ago(182) };
+      assert.match(cards([], {}, late), LOST);
+      assert.match(cards([], {}, late), /The network path of this run never arrived/);
+      assert.match(
+        cards(hops, { proxy: PROXY }, late),
+        /The measurement of the proxy never arrived/,
+      );
+      assert.doesNotMatch(cards([], {}, late), /data-awaits|as soon as/);
+      // the wait begins when the run is over, not when it began
+      assert.match(cards([], {}, { ts: ago(182), duration_ms: 60_000 }), /still being measured/);
+    });
+  });
+
+  it('says when a path was measured that the agent knew before the run, or traced after it', () => {
+    const at = (s: number) => new Date(Date.UTC(2026, 11, 1, 10, 0, s));
+    const of = (measured: number) =>
+      String(
+        networkCards(
+          bits([hop(1, '192.0.2.1')]),
+          run({ path_measured_at: at(measured).toISOString() }, { ts: at(0).toISOString() }),
+        ),
+      );
+    assert.match(
+      of(-200),
+      /Measured <b><time [^>]*>2026-12-01 09:56:40 UTC<\/time><\/b>, 3 min before the run began, from <b>agent-a<\/b>\./,
+    );
+    assert.match(
+      of(45),
+      /Measured <b><time [^>]*>2026-12-01 10:00:45 UTC<\/time><\/b>, 45 s after the run began/,
+    );
+  });
+
   it('keeps the reason when no proxy was in effect, and shows nothing for a check with no network data', () => {
     const none = String(
       networkCards(

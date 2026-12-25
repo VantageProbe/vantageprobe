@@ -1,0 +1,1 @@
+**Reminders and escalation go by the clock.** They used to be sent only when the check's next result arrived, so never for a check that had stopped reporting and hours late for one that runs rarely; two replicas could both send them; and an alert whose first message had been given up on never escalated. The escalation channel is now also told when the problem is over.

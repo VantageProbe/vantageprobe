@@ -193,7 +193,7 @@ await reps("recent runs of every check (checks page strip)", 3, () =>
 )();
 await reps("incidents, last 24 h", 3, () => networkIncidents(db, org, 24))();
 await reps("agent lease (one agent)", 20, () =>
-  db.query(Q.lease, [agent, true, false]),
+  db.query(Q.lease, [[0, 0], [agent, agent], ["check", "manual"], [1, 1], [1, 1]]),
 )();
 await reps("24 h success rate for the team", 3, () =>
   db.query(

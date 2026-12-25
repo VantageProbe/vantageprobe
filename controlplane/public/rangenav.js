@@ -57,8 +57,6 @@
     var metricSel = root.getAttribute('data-metric')
       ? document.getElementById(root.getAttribute('data-metric'))
       : null; // a <select> that picks what the chart shows
-    // the place picked under Measured from: several measures are drawn for it alone, one measure for every place
-    var agent = root.getAttribute('data-agent') || '';
     var scopeLine = document.querySelector(
       '[data-scope-for="' + root.getAttribute('data-chart') + '"]',
     );
@@ -355,6 +353,8 @@
         '&to=' +
         encodeURIComponent(new Date(win[1]).toISOString());
       q += metricQuery();
+      // the place of the run below: several measures are drawn for it alone, one measure for every place
+      var agent = root.getAttribute('data-agent');
       if (agent) q += '&agent=' + encodeURIComponent(agent);
       fetch('/checks/' + check + '/series' + q, {
         headers: { Accept: 'application/json' },
@@ -419,8 +419,7 @@
       commit();
     }
     // The person chose a window: it goes into the address (replacing, not adding to, the history), every other range strip on the page takes
-    // it too (the Performance and Network charts show the same period), and the numbers above the chart are fetched for it.
-    var partsSeq = 0;
+    // it too (the Performance and Network charts show the same period), and the rest of the page follows (pulse.js), such as the numbers above.
     function commit() {
       var q = new URLSearchParams(location.search),
         preset = null;
@@ -441,30 +440,9 @@
       document.dispatchEvent(
         new CustomEvent('rangenav:window', { detail: { win: win.slice(), src: root } }),
       );
-      var mine = ++partsSeq;
-      fetch(location.pathname + location.search, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { accept: 'text/html' },
-      })
-        .then(function (r) {
-          if (!r.ok || r.redirected) throw new Error(String(r.status));
-          return r.text();
-        })
-        .then(function (t) {
-          if (mine !== partsSeq) return;
-          var doc = new DOMParser().parseFromString(t, 'text/html');
-          document.querySelectorAll('[data-rangepart]').forEach(function (cur) {
-            var next = doc.querySelector(
-              '[data-rangepart="' + cur.getAttribute('data-rangepart') + '"]',
-            );
-            if (next) cur.replaceWith(next.cloneNode(true));
-          });
-          // the page for this window is now what the live refresh compares against
-          document.dispatchEvent(new CustomEvent('rangenav:page', { detail: { doc: doc } }));
-        })
-        .catch(function () {
-          /* the numbers keep what they had */
+      if (window.VantageProbePulse)
+        window.VantageProbePulse.show().catch(function () {
+          /* it keeps what it had for now, and is tried again */
         });
     }
     document.addEventListener('rangenav:window', function (e) {
@@ -549,8 +527,8 @@
     var stripSeq = 0;
     function redrawStrip() {
       var first = metricQuery().split('&metric=')[1];
-      if (!first) return;
       var mine = ++stripSeq;
+      if (!first) return take(JSON.parse(root.getAttribute('data-overview')));
       fetch('/checks/' + check + '/overview?metric=' + first, {
         headers: { Accept: 'application/json' },
         credentials: 'same-origin',
@@ -559,15 +537,17 @@
           return r.json();
         })
         .then(function (o) {
-          if (mine !== stripSeq || !o || !o.points) return;
-          ov.points = o.points;
-          ov.fails = o.fails || [];
-          ov.hues = o.hues || null;
-          draw();
+          if (mine === stripSeq && o && o.points) take(o);
         })
         .catch(function () {
           /* the strip keeps what it had */
         });
+    }
+    function take(o) {
+      ov.points = o.points;
+      ov.fails = o.fails || [];
+      ov.hues = o.hues || null;
+      draw();
     }
     // Compare locations: one measure (the run's time) drawn once per place; pressed again, the measures chosen before come back
     var places = metricSel
@@ -615,8 +595,9 @@
       }).observe(strip);
     // the page found new results: the chart and the strip take them in for the window and measure that are chosen, without being rebuilt.
     // A window that ended at the latest data moves along with it; one the person moved to the past stays where it is.
-    document.addEventListener('pulse:updated', function () {
-      var now = Date.now(),
+    document.addEventListener('pulse:updated', function (e) {
+      if (!e.detail.news) return;
+      var now = window.VantageProbeTimes.now(),
         following = win[1] >= to - 60e3;
       if (now > to) {
         if (following) win = [win[0] + (now - to), now];

@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Config } from './config';
 import type { Db } from './db';
-import { RULE_KINDS, deleteRules, resolveFiring } from './alerts';
+import { RULE_KINDS } from './alertrules';
+import { closeEnded, deleteRules } from './alerts';
 import { EMAIL_RE, recipientsOf } from './notify';
 import { lintSettings, readSettings, secretsIn, type Settings } from './channelsettings';
 import { TemplateError, lint as lintTemplate } from './templating';
@@ -341,7 +342,7 @@ export async function saveRule(db: Db, orgId: string, v: RuleValues, id?: string
     );
     if (!r.rowCount) throw new ManageError('not found', 404);
     await setExtraChannels(db, id, v.extraChannelIds);
-    if (!v.enabled) await resolveFiring(db, orgId, [id]);
+    await closeEnded(db, orgId); // it may have been turned off, or watch other checks now
     return id;
   }
   const made = (

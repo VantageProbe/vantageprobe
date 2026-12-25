@@ -1,6 +1,8 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, enc, fakeDns, form, makeApp, type TestCtx } from './helpers';
+import { ADMIN, done, enc, form, makeApp, type TestCtx } from './helpers';
+import { alertsOfCheck } from '../src/alerttickets';
+import { readWidgets, widgetData } from '../src/boards';
 import { missTick } from '../src/heartbeat';
 import { scheduleTick } from '../src/scheduler';
 import { sha256 } from '../src/auth';
@@ -34,7 +36,6 @@ describe('heartbeat checks', () => {
   const deps = () => ({
     db: ctx.db,
     cfg: ctx.cfg,
-    dns: fakeDns,
     fetch: async (url: string, init: { body: string }) => {
       hits.push({ url, body: init.body });
       return { ok: true, status: 200 };
@@ -186,6 +187,27 @@ describe('heartbeat checks', () => {
     assert.equal(hits.length, 1);
     assert.equal(JSON.parse(hits[0].body).state, 'firing');
     assert.equal(JSON.parse(hits[0].body).agent, 'heartbeat');
+    // it has no location, and is called the same wherever it is listed
+    const org = (await ctx.db.query('SELECT org_id FROM checks WHERE id = $1', [id])).rows[0]
+      .org_id;
+    const { firing } = await alertsOfCheck(ctx.db, org, id);
+    assert.deepEqual(
+      firing.map((f) => f.agent),
+      ['heartbeat'],
+    );
+    const [widget] = await readWidgets(ctx.db, org, [{ type: 'alerts' }]);
+    const board = (await widgetData(ctx.db, org, widget, 24)) as unknown as {
+      firing: { agent: string }[];
+    };
+    assert.deepEqual(
+      board.firing.map((f) => f.agent),
+      ['heartbeat'],
+    );
+    for (const page of ['/alerts', `/checks/${id}`, '/checks']) {
+      const { body } = await get(page);
+      assert.ok(!body.includes('several locations'), page);
+      assert.ok(!body.includes('heartbeat@'), page);
+    }
     await ctx.app.inject({
       method: 'GET',
       url: `/ping/${token}/fail?msg=${encodeURIComponent('exit 2')}`,
@@ -201,14 +223,14 @@ describe('heartbeat checks', () => {
       `UPDATE checks SET hb_last_ping = now() - interval '3 minutes' WHERE id = $1`,
       [id],
     );
-    assert.equal(await missTick(deps()), 0, 'inside the interval: nothing');
+    assert.equal(await done(missTick(deps())), 0, 'inside the interval: nothing');
     await ctx.db.query(
       `UPDATE checks SET hb_last_ping = now() - interval '3 hours', hb_last_miss = NULL WHERE id = $1`,
       [id],
     );
     const before = (await runs()).length;
     hits.length = 0;
-    assert.equal(await missTick(deps()), 1);
+    assert.equal(await done(missTick(deps())), 1);
     const r = await runs();
     assert.equal(r.length, before + 1);
     const miss = r.pop()!;
@@ -219,12 +241,12 @@ describe('heartbeat checks', () => {
     );
     assert.equal(hits.length, 1);
     assert.equal(JSON.parse(hits[0].body).state, 'firing');
-    assert.equal(await missTick(deps()), 0, 'not again within the same interval');
+    assert.equal(await done(missTick(deps())), 0, 'not again within the same interval');
     await ctx.db.query(
       `UPDATE checks SET hb_last_miss = now() - interval '61 minutes' WHERE id = $1`,
       [id],
     );
-    assert.equal(await missTick(deps()), 1, 'the next missed interval counts again');
+    assert.equal(await done(missTick(deps())), 1, 'the next missed interval counts again');
     await ctx.app.inject({ method: 'GET', url: `/ping/${token}` });
     assert.equal(JSON.parse(hits[hits.length - 1].body).state, 'ok');
   });
@@ -234,12 +256,12 @@ describe('heartbeat checks', () => {
       `UPDATE checks SET hb_last_ping = now() - interval '61 minutes', hb_last_miss = NULL WHERE id = $1`,
       [id],
     );
-    assert.equal(await missTick(deps()), 0, '61 minutes is inside 60 + 120 seconds of grace');
+    assert.equal(await done(missTick(deps())), 0, '61 minutes is inside 60 + 120 seconds of grace');
     await ctx.db.query(
       `UPDATE checks SET hb_last_ping = now() - interval '5 hours', enabled = false WHERE id = $1`,
       [id],
     );
-    assert.equal(await missTick(deps()), 0, 'paused');
+    assert.equal(await done(missTick(deps())), 0, 'paused');
     assert.deepEqual((await ctx.app.inject({ method: 'GET', url: `/ping/${token}` })).json(), {
       ok: true,
       ignored: 'this check is paused',

@@ -156,21 +156,9 @@ describe('compressed and batched results', () => {
       result(job.job_id, { status: 'maybe' }),
     ]);
     const out = r.json().results as { status: string; error?: string }[];
-    // the same job twice in one batch is a sender mistake: it is stored once and the other copy is refused (which copy is first depends on timing)
     assert.deepEqual(
-      out
-        .slice(0, 2)
-        .map((o) => o.status)
-        .sort(),
-      ['invalid', 'ok'],
-    );
-    assert.match(
-      out.find((o, i) => i < 2 && o.status === 'invalid')!.error ?? '',
-      /already completed|not open/,
-    );
-    assert.deepEqual(
-      out.slice(2).map((o) => o.status),
-      ['invalid', 'invalid', 'invalid'],
+      out.map((o) => o.status),
+      ['ok', 'ok', 'invalid', 'invalid', 'invalid'], // the first two are the same one, which is stored once
     );
     assert.match(out[2].error ?? '', /unknown job/);
     assert.match(out[3].error ?? '', /job_id/);
@@ -184,6 +172,33 @@ describe('compressed and batched results', () => {
       1,
       'one run, not two',
     );
+  });
+
+  it('answers a result that comes again as it did the first time, also when the two come at the same moment', async () => {
+    await addChecks(2, 'again');
+    const [job, cancelled] = await leaseAll();
+    assert.ok(job && cancelled);
+    const first = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => batch([result(job.job_id, { duration_ms: 100 + i })])),
+    );
+    const again = await batch([result(job.job_id, { status: 'failed', duration_ms: 5 })]);
+    for (const r of [...first, again])
+      assert.deepEqual(r.json().results, [{ job_id: job.job_id, status: 'ok' }], r.body);
+    const { rows } = await ctx.db.query(
+      `SELECT status, count(*) OVER ()::int AS n FROM runs WHERE uid = $1`,
+      [`job-${job.job_id}`],
+    );
+    assert.deepEqual(rows, [{ status: 'passed', n: 1 }], 'one run, and it is the first one');
+
+    // what a person has cancelled is not taken, however often it comes
+    await ctx.db.query(`UPDATE jobs SET status = 'expired', cancelled_at = now() WHERE id = $1`, [
+      cancelled.job_id,
+    ]);
+    for (let i = 0; i < 2; i++) {
+      const [out] = (await batch([result(cancelled.job_id)])).json().results;
+      assert.equal(out.status, 'invalid');
+      assert.match(out.error, /cancelled/);
+    }
   });
 
   it('refuses what is not a batch, too big a batch, a disabled agent and a bad token', async () => {
@@ -214,7 +229,8 @@ describe('compressed and batched results', () => {
       413,
     );
     assert.equal((await batch([], { authorization: 'Bearer nope' })).statusCode, 401);
-    assert.equal((await batch([])).statusCode, 200, 'an empty batch is fine');
+    const empty = await batch([]); // with which an agent finds out whether results can be sent
+    assert.deepEqual([empty.statusCode, empty.json()], [200, { results: [] }]);
     await ctx.db.query(`UPDATE agents SET enabled = false`);
     assert.equal((await batch([result(1)])).statusCode, 403);
     await ctx.db.query(`UPDATE agents SET enabled = true`);

@@ -62,9 +62,24 @@ describe('availability means the same thing on every page', () => {
   });
 
   it('the daily and windowed availability', async () => {
-    assert.equal((await windowAvailability(ctx.db, orgId, [checkId], 1)).get(checkId), 90);
-    const days = (await dailyAvailability(ctx.db, orgId, [checkId], 1)).get(checkId)!;
-    assert.equal(days[days.length - 1], 90);
+    assert.equal((await windowAvailability(ctx.db, orgId, [checkId], 2)).get(checkId), 90); // two days: just after midnight some of the runs are yesterday's
+    const { rows } = await ctx.db.query(
+      `INSERT INTO checks (org_id, slug, name, type, target, interval_seconds, timeout_seconds, enabled)
+       VALUES ($1, 'yesterday', 'Yesterday', 'http', 'https://y.example.com', 60, 10, false) RETURNING id`,
+      [orgId],
+    );
+    const id = rows[0].id;
+    await ctx.db.query(
+      `INSERT INTO runs (uid, run_id, ts, check_id, test_id, status, duration_ms, org_id, agent_id, manual, maintenance)
+       SELECT 'y-' || g, 'r', (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 day' + make_interval(mins => g * 11)) AT TIME ZONE 'UTC',
+              $1, 't', CASE WHEN g <= 90 THEN 'passed' ELSE 'failed' END, 100, $2, 'a1', g > 105, g BETWEEN 101 AND 105
+         FROM generate_series(1, 110) g`,
+      [id, orgId],
+    );
+    assert.deepEqual((await dailyAvailability(ctx.db, orgId, [id], 3)).get(id), [null, 90, null]);
+    assert.equal((await windowAvailability(ctx.db, orgId, [id], 3)).get(id), 90);
+    await ctx.db.query('DELETE FROM runs WHERE check_id = $1', [id]);
+    await ctx.db.query('DELETE FROM checks WHERE id = $1', [id]);
   });
 
   it('an SLO', async () => {

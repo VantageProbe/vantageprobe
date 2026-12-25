@@ -121,13 +121,30 @@ export function configureOutbound(opts: { blockPrivate: boolean }): void {
   policy.blockPrivate = opts.blockPrivate;
 }
 
+/** What sending a message to a receiver needs of a fetch: the guarded one below, or a test's stand-in. */
+export type FetchLike = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
+) => Promise<{
+  ok: boolean;
+  status: number;
+  headers?: { get(name: string): string | null };
+  body?: { cancel(): Promise<void> } | null;
+}>;
+
 type OutInit = {
   method: string;
   headers: Record<string, string>;
   body?: string;
   signal?: AbortSignal;
 };
-type OutRes = { ok: boolean; status: number; text(): Promise<string> };
+type OutRes = {
+  ok: boolean;
+  status: number;
+  headers: { get(name: string): string | null };
+  body: { cancel(): Promise<void> } | null;
+  text(): Promise<string>;
+};
 const MAX_HOPS = 5;
 
 /**

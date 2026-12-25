@@ -108,6 +108,22 @@ export function stepsOf(
   }));
 }
 
+/** The runs of the same agent right before and right after a run of a check, for walking from one to the next. */
+export async function besideRun(
+  db: Pick<Db, 'query'>,
+  run: Pick<RunRow, 'uid' | 'agent_uuid'>,
+): Promise<{ prev: string | null; next: string | null }> {
+  // by name when the agent is not there any more: its runs stay and are still told apart by it
+  const same = run.agent_uuid ? 'r.agent_uuid = me.agent_uuid' : 'r.agent_id = me.agent_id';
+  const { rows } = await db.query<{ prev: string | null; next: string | null }>(
+    `SELECT (SELECT r.uid FROM runs r WHERE r.check_id = me.check_id AND ${same} AND (r.ts, r.uid) < (me.ts, me.uid) ORDER BY r.ts DESC, r.uid DESC LIMIT 1) AS prev,
+            (SELECT r.uid FROM runs r WHERE r.check_id = me.check_id AND ${same} AND (r.ts, r.uid) > (me.ts, me.uid) ORDER BY r.ts, r.uid LIMIT 1) AS next
+       FROM runs me WHERE me.uid = $1`,
+    [run.uid],
+  );
+  return rows[0] ?? { prev: null, next: null };
+}
+
 type Files = { shots: string[]; videos: string[]; traces: string[] };
 
 export function registerTxView(
@@ -143,10 +159,8 @@ export function registerTxView(
     });
   });
 
-  // One run laid out for the timeline: steps, pages, requests and the filmstrip. ?uid=… for a run,
-  // ?near=<ms>&agent=… for the run of
-  // that agent closest to a moment (a click on a bucket of the chart), ?latest=1&agent=… for the
-  // newest. prev and next walk one agent's runs.
+  // One run laid out for the timeline: steps, pages, requests and the filmstrip. ?uid=… for a run, ?near=<ms>&agent=… for the run of that agent
+  // closest to a moment (a click on a point of the chart that stands for several runs).
   ui.get('/checks/:id/run-view', async (req, reply) => {
     const id = param(req, 'id');
     const q = req.query as Input;
@@ -157,48 +171,30 @@ export function registerTxView(
     )
       return reply.code(404).send({ error: 'not found' });
     const agent = typeof q.agent === 'string' && q.agent ? q.agent : null;
+    const near = typeof q.near === 'string' && q.near ? Number(q.near) : NaN;
     let run: RunRow | undefined;
     if (typeof q.uid === 'string' && /^job-\d+$/.test(q.uid))
       run = (
-        await db.query('SELECT * FROM runs WHERE uid = $1 AND check_id = $2 AND org_id = $3', [
-          q.uid,
-          id,
-          org,
-        ])
+        await db.query<RunRow>(
+          'SELECT * FROM runs WHERE uid = $1 AND check_id = $2 AND org_id = $3',
+          [q.uid, id, org],
+        )
       ).rows[0];
-    else if (Number.isFinite(Number(q.near)))
+    else if (Number.isFinite(near))
       run = (
-        await db.query(
+        await db.query<RunRow>(
           `SELECT * FROM runs WHERE check_id = $1 AND org_id = $2 AND ($3::text IS NULL OR agent_id = $3) ORDER BY abs(extract(epoch FROM ts) * 1000 - $4::float8) LIMIT 1`,
-          [id, org, agent, Number(q.near)],
+          [id, org, agent, near],
         )
       ).rows[0];
-    else
-      run = (
-        await db.query(
-          'SELECT * FROM runs WHERE check_id = $1 AND org_id = $2 AND ($3::text IS NULL OR agent_id = $3) ORDER BY ts DESC LIMIT 1',
-          [id, org, agent],
-        )
-      ).rows[0];
+    else return reply.code(400).send({ error: 'uid or near is required' });
     if (!run) return reply.send({ run: null });
 
-    const [steps, reqs, prev, next, latest, base, perf] = await Promise.all([
+    const [steps, reqs, base] = await Promise.all([
       db.query(`SELECT step, ms FROM run_steps WHERE run_uid = $1`, [run.uid]),
       db.query(
         `SELECT seq, step, url, domain, provider, method, status, resource_type, start_ms, blocked_ms, dns_ms, connect_ms, ssl_ms, wait_ms, receive_ms, total_ms, bytes, (req_headers IS NOT NULL OR res_headers IS NOT NULL) AS hh FROM run_requests WHERE run_uid = $1 ORDER BY start_ms, seq LIMIT 20000`,
         [run.uid],
-      ),
-      db.query(
-        `SELECT r.uid FROM runs r, runs me WHERE me.uid = $4 AND r.check_id = $1 AND r.org_id = $2 AND r.agent_id = $3 AND (r.ts, r.uid) < (me.ts, me.uid) ORDER BY r.ts DESC, r.uid DESC LIMIT 1`,
-        [id, org, run.agent_id, run.uid],
-      ),
-      db.query(
-        `SELECT r.uid FROM runs r, runs me WHERE me.uid = $4 AND r.check_id = $1 AND r.org_id = $2 AND r.agent_id = $3 AND (r.ts, r.uid) > (me.ts, me.uid) ORDER BY r.ts, r.uid LIMIT 1`,
-        [id, org, run.agent_id, run.uid],
-      ),
-      db.query(
-        `SELECT uid FROM runs WHERE check_id = $1 AND org_id = $2 AND agent_id = $3 ORDER BY ts DESC LIMIT 1`,
-        [id, org, run.agent_id],
       ),
       // how long each step usually takes from this agent: the median of the passing runs in the
       // week before this one
@@ -207,10 +203,6 @@ export function registerTxView(
                 WHERE me.uid = $4 AND r.check_id = $1 AND r.org_id = $2 AND r.agent_id = $3 AND r.status = 'passed' AND NOT COALESCE(r.maintenance, false) AND r.uid <> me.uid
                   AND r.ts < me.ts AND r.ts > me.ts - interval '7 days' GROUP BY s.step HAVING count(*) >= 5`,
         [id, org, run.agent_id, run.uid],
-      ),
-      db.query(
-        `SELECT page, ttfb_ms, dom_content_ms, load_ms, fcp_ms, lcp_ms, cls, inp_ms FROM page_perf WHERE run_uid = $1 ORDER BY page`,
-        [run.uid],
       ),
     ]);
     const requests: TxRequest[] = reqs.rows.map((r) => ({
@@ -273,13 +265,7 @@ export function registerTxView(
       total: Math.max(requests.length, Number(run.request_count ?? 0)),
       frames,
       shots,
-      perf: perf.rows,
-      counts: {
-        failed: Number(run.failed_requests ?? 0),
-        http: Number(run.http_errors ?? 0),
-        console: Number(run.console_errors ?? 0),
-        page: Number(run.page_errors ?? 0),
-      },
+      counts: { failed: Number(run.failed_requests ?? 0), http: Number(run.http_errors ?? 0) },
       errors: {
         // the requests the browser gave up on (no answer at all) and the ones that got an error answer, kept apart because they are
         // different things: only the second can be a row of the waterfall
@@ -294,9 +280,6 @@ export function registerTxView(
           .slice(0, 25)
           .map((x) => String(x).slice(0, 300)),
       },
-      prev: prev.rows[0]?.uid ?? null,
-      next: next.rows[0]?.uid ?? null,
-      latest: latest.rows[0]?.uid === run.uid,
     });
   });
 }

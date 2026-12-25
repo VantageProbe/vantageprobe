@@ -1,5 +1,14 @@
 import type { Db } from './db';
 import { NET_METRICS, type Metric } from './chartdata';
+import {
+  dataNumber,
+  HOPS,
+  JITTER,
+  LOSS,
+  PROXY_JITTER,
+  PROXY_LATENCY,
+  VIA_PROXY,
+} from './netnumbers';
 
 export interface NetOption {
   value: Metric;
@@ -20,25 +29,22 @@ export interface NetSeen {
 }
 
 export async function netSeen(db: Db, orgId: string, checkId: string): Promise<NetSeen> {
-  const num = (p: string) => `jsonb_typeof(extra #> '{data,${p}}') = 'number'`;
-  const used = `extra #> '{data,proxy,used}' = 'true'::jsonb`;
-  const r = (
-    await db.query(
-      `SELECT coalesce(bool_or(dest_loss_pct IS NOT NULL), false) AS path, coalesce(bool_or(${num('jitter_ms')}), false) AS jitter, coalesce(bool_or(${num('hop_count')}), false) AS hops,
-              coalesce(bool_or(${used}), false) AS proxy, coalesce(bool_or(${used} AND ${num('proxy,avg_ms')}), false) AS proxy_latency, coalesce(bool_or(${used} AND ${num('proxy,jitter_ms')}), false) AS proxy_jitter,
-              coalesce(bool_or(${num('tcp,segments_out')}), false) AS tcp
-         FROM runs WHERE check_id = $1 AND org_id = $2 AND ts > now() - interval '7 days' AND NOT COALESCE(maintenance, false) AND NOT COALESCE(manual, false)`,
-      [checkId, orgId],
-    )
-  ).rows[0];
+  const { rows } = await db.query<Record<keyof NetSeen, boolean | null>>(
+    `SELECT bool_or(${LOSS} IS NOT NULL) AS path, bool_or(${JITTER} IS NOT NULL) AS jitter, bool_or(${HOPS} IS NOT NULL) AS hops,
+            bool_or(${VIA_PROXY}) AS proxy, bool_or(${PROXY_LATENCY} IS NOT NULL) AS "proxyLatency", bool_or(${PROXY_JITTER} IS NOT NULL) AS "proxyJitter",
+            bool_or(${dataNumber('tcp', 'segments_out')} IS NOT NULL) AS tcp
+       FROM runs r WHERE r.check_id = $1 AND r.org_id = $2 AND r.ts > now() - interval '7 days' AND NOT COALESCE(r.maintenance, false) AND NOT COALESCE(r.manual, false)`,
+    [checkId, orgId],
+  );
+  const { path, jitter, hops, proxy, proxyLatency, proxyJitter, tcp } = rows[0]; // all null when there was no run
   return {
-    path: r.path,
-    jitter: r.jitter,
-    hops: r.hops,
-    proxy: r.proxy,
-    proxyLatency: r.proxy_latency,
-    proxyJitter: r.proxy_jitter,
-    tcp: r.tcp,
+    path: !!path,
+    jitter: !!jitter,
+    hops: !!hops,
+    proxy: !!proxy,
+    proxyLatency: !!proxyLatency,
+    proxyJitter: !!proxyJitter,
+    tcp: !!tcp,
   };
 }
 

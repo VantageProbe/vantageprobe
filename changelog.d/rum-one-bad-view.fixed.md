@@ -1,0 +1,1 @@
+Real-user data: deleting a site, or one page view the database could not store, stopped the control plane from storing the views of every other site until it was restarted. Such views are now left out and the rest are stored.

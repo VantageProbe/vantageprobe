@@ -2,10 +2,7 @@
  * side by side below it, so nothing depends on this script. */
 (function () {
   'use strict';
-  function build(root) {
-    var base = root.getAttribute('data-base'),
-      now = root.getAttribute('data-now');
-    if (!base || !now) return;
+  function build(root, base, now) {
     var stage = document.createElement('div');
     stage.className = 'vsl-stage';
     var a = new Image(),
@@ -36,18 +33,19 @@
     var cap = document.createElement('div');
     cap.className = 'vsl-cap';
     cap.innerHTML = '<span>Baseline</span><span>This run</span>';
-    root.appendChild(cap);
-    root.appendChild(stage);
-    root.appendChild(range);
+    root.replaceChildren(cap, stage, range);
   }
   function init() {
-    document.querySelectorAll('.vsl[data-base]').forEach(function (r) {
-      if (!r.__v) {
-        r.__v = true;
-        build(r);
-      }
+    document.querySelectorAll('.vsl[data-base][data-now]').forEach(function (r) {
+      var base = r.getAttribute('data-base'),
+        now = r.getAttribute('data-now'),
+        pair = base + ' ' + now;
+      if (!base || !now || r.__v === pair) return;
+      r.__v = pair;
+      build(r, base, now);
     });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
+  document.addEventListener('pulse:updated', init); // another run's pictures
 })();

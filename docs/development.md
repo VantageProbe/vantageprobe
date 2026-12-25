@@ -43,7 +43,7 @@ UPDATE_VISUAL=1 TEST_DATABASE_URL=... node --test dist/test/e2e/visual.test.js
 
 Pictures are kept per Chromium major version, since browsers draw text a little differently from one version to the next; with a browser that has none, the comparison is skipped and says so.
 
-Two scripts measure the system rather than check behaviour, both against a scratch database whose name contains `bench` or `scale`: `deploy/scale-bench.mjs` times the hot queries (CI runs it with `--assert`, so a query that starts reading history again fails the build) and `deploy/ingest-bench.mjs` measures results per second over HTTP, optionally with several control plane processes (`--replicas`) and batched, compressed results (`--batch`). See [Scaling and sizing](scaling.md).
+Two scripts measure the system rather than check behaviour, both against a scratch database whose name contains `bench` or `scale`: `deploy/scale-bench.mjs` times the hot queries (CI runs it with `--assert`, so a query that starts reading history again fails the build) and `deploy/ingest-bench.mjs` measures results per second over HTTP, optionally with several control plane processes (`--replicas`), and agents that run many checks at a time (`--batch`): they ask for as many jobs and send the results together, compressed (`--one-by-one` has them ask for one job at a time, as older agents do). See [Scaling and sizing](scaling.md).
 
 `deploy/scale-bench.mjs --save FILE` keeps what was measured and `--compare FILE` fails when a query has become much slower than in that file. A release attaches its own `scale-bench.json`, and CI compares each change with the latest one.
 
@@ -122,7 +122,7 @@ against pages in `conformance/fixtures/`. **Every recorder or runtime bug a case
 
 ## The agent result contract
 
-What an agent sends for a finished run is described in `controlplane/result.schema.json`. The agent's `Result` struct (`agent/main.go`) and the control plane's ingest follow it. `TestResultMatchesSchema` in the agent fails when a field is added, renamed or retyped on one side only, and `controlplane/test/contract.test.ts` checks the control plane side. At run time every result is checked against the schema in observe mode: a mismatch is counted in `vantageprobe_result_contract_violations_total` and logged once, but the result is still handled. Unknown fields are allowed so an older control plane accepts a newer agent. Change the schema first, then both sides.
+What an agent sends for a finished run is described in `controlplane/result.schema.json`. The agent's `Result` struct (`agent/main.go`) and the control plane's ingest follow it. `TestResultMatchesSchema` in the agent fails when a field is added, renamed or retyped on one side only, and `controlplane/test/contract.test.ts` checks the control plane side. At run time every result is checked against the schema in observe mode: a mismatch is counted in `vantageprobe_result_contract_violations_total` and logged once, but the result is still handled. Unknown fields are allowed so an older control plane accepts a newer agent. Change the schema first, then both sides. What follows a result later (the `Addition` struct, `definitions.addition` in the schema) is held to the same rule.
 
 ## Replaying a detector on history
 

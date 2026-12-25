@@ -2,6 +2,7 @@ import { html, fmtLatency, fmtLatencyRange, fmtLoss, type Raw } from './views';
 import type { Json } from './views';
 import type { RunRow } from './dbtypes';
 import type { HopRow as PathHopRow } from './pathspec';
+import { awaitsPath } from './pathwait';
 import { hopsCard, measuredAt, pathSection, proxyOfPath, type RunBits } from './pages.runblocks';
 
 /**
@@ -17,9 +18,23 @@ export const networkNote = (r: RunRow | undefined): string => {
   return typeof n === 'string' ? n : '';
 };
 
+/** What of a run is still to come, or never came, in a sentence: its network path, or the numbers of its proxy when the path is there already. */
+const missing = (r: RunRow, hasPath: boolean): string => {
+  if (!r.path_pending) return '';
+  if (awaitsPath(r))
+    return hasPath
+      ? 'The proxy is still being measured.'
+      : 'The network path of this run is still being measured.';
+  return `${hasPath ? 'The measurement of the proxy' : 'The network path of this run'} never arrived. The agent may have been stopped or cut off while it was being measured.`;
+};
+
+/** Why a run shows no network path, in a sentence; nothing when the run does not say. */
+export const whyNoPath = (r: RunRow): string => missing(r, false) || sentence(networkNote(r));
+
 /** Whether a run has anything to show about the network. */
 export const hasNetwork = (d: { hops: unknown[] }, r: RunRow | undefined): boolean =>
   d.hops.length > 0 ||
+  !!r?.path_pending ||
   !!(r?.extra as { data?: { proxy?: unknown } } | null)?.data?.proxy ||
   !!(r?.extra as { data?: { tcp?: unknown } } | null)?.data?.tcp ||
   networkNote(r) !== '';
@@ -29,8 +44,7 @@ const proxyFacts = (r: RunRow, px: Json, dated: boolean): Raw =>
   html`<h2>Proxy</h2>${dated ? measuredAt(r) : ''}<div class="card"><div class="facts">
     <div><span>Proxy</span><span class="mono">${px.address}</span></div>
     ${typeof px.note === 'string' && px.note ? html`<div><span>Used for</span>${px.note}</div>` : ''}
-    <div><span>Probes</span>${px.received ?? 0} of ${px.sent ?? 0} answered</div>
-    <div><span>Loss</span>${fmtLoss(px.loss_pct ?? 0)}</div>
+    ${px.sent ? html`<div><span>Probes</span>${px.received ?? 0} of ${px.sent} answered</div><div><span>Loss</span>${fmtLoss(px.loss_pct ?? 0)}</div>` : ''}
     ${
       px.avg_ms !== undefined
         ? html`<div><span>Latency min / average / max</span>${fmtLatencyRange([px.min_ms, px.avg_ms, px.max_ms])}</div><div><span>Jitter</span>${fmtLatency(px.jitter_ms ?? 0)}</div>`
@@ -137,12 +151,22 @@ export function networkCards(
   const proxyNote = px?.used
     ? 'The proxy is measured with TCP connections to its own address, the first hop the check used; what happens beyond it is not visible from here. Jitter is the average change between consecutive connections.'
     : '';
-  if (d.hops.length || px?.used) {
+  const pathCard = (text: string, awaited = false) =>
+    html`<h2>Network path</h2><div class="card"><p class="mut" style="margin:0" ${awaited ? html`data-awaits="${r.uid}"` : ''}>${text}</p></div>`;
+  const hasPath = d.hops.length > 0;
+  if (r.path_pending) {
+    // public/pulse.js brings the page up to date when it is there
+    const awaited = awaitsPath(r);
+    const text = `${missing(r, hasPath)}${awaited ? ' This page shows it as soon as it is there.' : ''}`;
+    parts.push(
+      hasPath
+        ? html`<p class="mut" ${awaited ? html`data-awaits="${r.uid}"` : ''}>${text}</p>`
+        : pathCard(text, awaited),
+    );
+  }
+  if (hasPath || px?.used) {
     if (note || proxyNote)
       parts.push(html`<p class="mut">${[note, proxyNote].filter(Boolean).join(' ')}</p>`);
-  } else if (note)
-    parts.push(
-      html`<h2>Network path</h2><div class="card"><p class="mut" style="margin:0">${note}</p></div>`,
-    );
+  } else if (note && !r.path_pending) parts.push(pathCard(note));
   return html`${parts}`;
 }

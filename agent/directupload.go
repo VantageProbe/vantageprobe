@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 )
 
 // Evidence straight to the object store. The control plane hands out one link per file (the plan), the agent sends each file to its link,
@@ -93,57 +93,40 @@ func unpackEvidence(archive, dir string) ([]plannedFile, error) {
 
 // putFile sends one file to its link; text the control plane asked to have compressed is compressed first (to a temporary file, so the
 // request has a length, which stores require).
-func putFile(ctx context.Context, c *http.Client, url, src string, compress bool) error {
-	body := src
+func putFile(ctx context.Context, via http.RoundTripper, url, src string, compress bool) error {
 	if compress {
-		in, err := os.Open(src)
+		packed, err := packFile(src)
 		if err != nil {
 			return err
 		}
-		tmp, err := os.CreateTemp("", "vantageprobe-put-*.gz")
-		if err != nil {
-			in.Close()
-			return err
-		}
-		defer os.Remove(tmp.Name())
-		gz := gzip.NewWriter(tmp)
-		_, err = io.Copy(gz, in)
-		in.Close()
-		if err == nil {
-			err = gz.Close()
-		}
-		if cerr := tmp.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return err
-		}
-		body = tmp.Name()
+		defer os.Remove(packed)
+		src = packed
 	}
-	f, err := os.Open(body)
+	r, err := sendFile(ctx, via, http.MethodPut, url, src)
+	if err == nil && r.code >= 300 {
+		err = fmt.Errorf("the store answered HTTP %d", r.code)
+	}
+	return err
+}
+
+// packFile compresses a file into a temporary one.
+func packFile(src string) (string, error) {
+	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer f.Close()
-	st, err := f.Stat()
+	defer in.Close()
+	tmp, err := os.CreateTemp("", "vantageprobe-put-*.gz")
 	if err != nil {
-		return err
+		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, f)
-	if err != nil {
-		return err
+	gz := gzip.NewWriter(tmp)
+	_, err = io.Copy(gz, in)
+	if err = cmp.Or(err, gz.Close(), tmp.Close()); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", err
 	}
-	req.ContentLength = st.Size()
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("the store answered HTTP %d", resp.StatusCode)
-	}
-	return nil
+	return tmp.Name(), nil
 }
 
 // uploadDirect sends the evidence archive file by file. It returns errNoDirect when the control plane does not do this (so the caller can
@@ -164,20 +147,15 @@ func (a *Agent) uploadDirect(ctx context.Context, jobID int64, archive string) e
 	base := fmt.Sprintf("/api/v1/agent/results/%d/artifacts", jobID)
 	body := map[string]any{"files": files}
 	var plan planReply
-	code, err := a.call(ctx, a.api, "POST", base+"/plan", body, &plan)
-	if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
-		return errNoDirect
-	}
-	if err != nil {
+	r, err := a.request(ctx, a.api, "POST", base+"/plan", body, &plan)
+	switch {
+	case err != nil:
 		return err
-	}
-	if code >= 300 {
-		return fmt.Errorf("plan: HTTP %d", code)
-	}
-	if !plan.Direct {
+	case r.problem == noSuchRoute, r.code == http.StatusOK && !plan.Direct:
 		return errNoDirect
+	case r.code != http.StatusOK:
+		return errors.New(r.String())
 	}
-	client := &http.Client{Timeout: 5 * time.Minute}
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -196,7 +174,7 @@ func (a *Agent) uploadDirect(ctx context.Context, jobID int64, archive string) e
 			if stop {
 				return
 			}
-			if err := putFile(ctx, client, u.URL, filepath.Join(dir, filepath.FromSlash(u.Name)), u.Gzip); err != nil {
+			if err := putFile(ctx, a.api.Transport, u.URL, filepath.Join(dir, filepath.FromSlash(u.Name)), u.Gzip); err != nil {
 				mu.Lock()
 				if fail == nil {
 					fail = fmt.Errorf("%s: %w", u.Name, err)
@@ -209,12 +187,11 @@ func (a *Agent) uploadDirect(ctx context.Context, jobID int64, archive string) e
 	if fail != nil {
 		return fail
 	}
-	code, err = a.call(ctx, a.api, "POST", base+"/done", body, nil)
-	if err != nil {
-		return err
+	patient := *a.api
+	patient.Timeout = maxStoring
+	r, err = a.request(ctx, &patient, "POST", base+"/done", body, nil)
+	if err == nil && r.code >= 300 {
+		err = errors.New(r.String())
 	}
-	if code >= 300 {
-		return fmt.Errorf("done: HTTP %d", code)
-	}
-	return nil
+	return err
 }

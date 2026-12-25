@@ -549,7 +549,7 @@ describe('markers on the map', () => {
     name: 'x',
     enabled: true,
     online: true,
-    age: 5,
+    last_seen: new Date(),
     lat: 10,
     lon: 10,
     location_label: 'Here',
@@ -559,7 +559,13 @@ describe('markers on the map', () => {
     const { placed, unplaced } = markers(
       [
         a({ name: 'a' }),
-        a({ name: 'b', lat: 10.04, lon: 10.03, online: false, age: 600 }),
+        a({
+          name: 'b',
+          lat: 10.04,
+          lon: 10.03,
+          online: false,
+          last_seen: new Date(Date.now() - 600_000),
+        }),
         a({ name: 'c', lat: 40, lon: 40, location_label: 'There' }),
         a({ name: 'd', lat: null, lon: null }),
       ],
@@ -583,18 +589,20 @@ describe('markers on the map', () => {
   });
   it('says what each agent is doing', () => {
     assert.deepEqual(agentState(a({ enabled: false }), false), { state: 'off', note: 'disabled' });
-    assert.equal(
-      agentState(a({ online: false, age: null }), false).note,
-      'offline, last seen never',
-    );
+    const gone = (last_seen: Date | null) => {
+      const s = agentState(a({ online: false, last_seen }), false);
+      return [s.state, String(s.note).replace(/<[^>]+>/g, '')];
+    };
+    assert.deepEqual(gone(null), ['bad', 'offline, last seen never']);
+    assert.deepEqual(gone(new Date(Date.now() - 600_000)), ['bad', 'offline, last seen 10m ago']);
     assert.deepEqual(agentState(a({}), false), { state: 'ok', note: 'online' });
     assert.deepEqual(agentState(a({ run_status: 'passed', run_ms: 80 }), true), {
       state: 'ok',
       note: 'passed, 80 ms',
     });
     assert.equal(
-      agentState(a({ run_status: 'failed', run_error: 'x'.repeat(200) }), true).note.length,
-      'failed: '.length + 90,
+      agentState(a({ run_status: 'failed', run_error: 'x'.repeat(200) }), true).note,
+      `failed: ${'x'.repeat(90)}`,
     );
     assert.deepEqual(agentState(a({}), true), { state: 'off', note: 'no result yet' });
     assert.deepEqual(agentState(a({ checks_total: 4, checks_failing: [] }), false), {

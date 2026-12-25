@@ -4,8 +4,9 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { ADMIN, addCheckVia, makeApp, TEST_DB, type TestCtx } from '../helpers';
+import { ADMIN, addCheckVia, makeApp, TEST_DB, type TestCtx, up } from '../helpers';
 import { ChangeHub } from '../../src/changehub';
+import { Listener } from '../../src/listener';
 
 let chromium: any = null;
 try {
@@ -145,15 +146,14 @@ describe('live refresh of a check page', { skip: !chromium }, () => {
 // Told, not asking: with the page's own asking slowed to once a minute, a new result still shows within moments, because the server pushes it.
 describe('changes pushed to an open check page', { skip: !chromium }, () => {
   let ctx: TestCtx;
-  let hub: ChangeHub;
+  const line = new Listener(TEST_DB);
   let base = '';
   let browser: any;
   let id = '';
   let org = '';
   before(async () => {
-    hub = new ChangeHub(TEST_DB);
-    ctx = await makeApp({}, undefined, undefined, { changes: hub });
-    hub.start();
+    ctx = await makeApp({}, undefined, undefined, { changes: new ChangeHub(line) });
+    await up(line);
     await ctx.app.listen({ port: 0, host: '127.0.0.1' });
     base = `http://127.0.0.1:${(ctx.app.server.address() as AddressInfo).port}`;
     browser = await chromium.launch();
@@ -169,7 +169,7 @@ describe('changes pushed to an open check page', { skip: !chromium }, () => {
     );
   });
   after(async () => {
-    hub?.stop();
+    line.stop();
     await browser?.close();
     ctx.app.server.closeAllConnections();
     await ctx.close();

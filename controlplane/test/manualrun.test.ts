@@ -445,7 +445,7 @@ describe('Run now is an on-demand test', () => {
       (await ctx.db.query('SELECT status FROM jobs WHERE id = $1', [job.job_id])).rows[0].status;
     assert.equal(await state(), 'leased');
     assert.equal((await release(job.job_id)).json().released, true);
-    assert.equal(await state(), 'expired', 'the pair is free for the next schedule tick');
+    assert.equal(await state(), 'pending', 'it waits for the agent to come back');
     assert.equal(
       (await release(job.job_id)).json().released,
       false,

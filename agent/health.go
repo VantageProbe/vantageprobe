@@ -128,7 +128,7 @@ func rawSocketOK() bool {
 
 // healthReport is added to every heartbeat.
 func (a *Agent) healthReport() map[string]any {
-	depth, oldest := spoolStatus(a.spoolDir)
+	depth, oldest := a.out.status()
 	h := map[string]any{"uptime_s": int64(time.Since(started).Seconds()), "spool_depth": depth, "spool_oldest_s": oldest, "tools": tools(a.testsDir), "os": runtime.GOOS + "/" + runtime.GOARCH, "network": detectNetwork(realNetProbe())}
 	if why := hostTraceProblem(realNetProbe()); why != "" {
 		h["network_note"] = "traces run in the container, not on the host: " + why
@@ -399,6 +399,11 @@ func doctor(ctx context.Context, env func(string) string) []Finding {
 			add(LevelOK, "browser sandbox", "Chromium can run with its sandbox", "")
 		} else {
 			add(LevelWarn, "browser sandbox", "Chromium would run without its sandbox: "+why, "Run the agent as a user other than root (the image does) with the seccomp profile deploy/agent-seccomp.json; see docs/security.md")
+		}
+		if ok, why := jailProbe(); ok {
+			add(LevelOK, "test isolation", "each browser test is kept apart from the others and from the agent's files", "")
+		} else {
+			add(LevelWarn, "test isolation", "browser tests are not kept apart: "+why, "Use a host with Linux 5.13 or later and Landlock on; set TEST_ISOLATION=on to refuse browser tests without it. See docs/security.md")
 		}
 	}
 	need(t["browser"], "browser", "the browser test runtime", "Use the agent container image (it includes the browsers), or install Node, Playwright and the tests, and set TESTS_DIR; without it this agent cannot run browser checks")

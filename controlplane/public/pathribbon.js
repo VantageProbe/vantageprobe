@@ -262,7 +262,7 @@
     }
     function show(nd) {
       var same = open === nd.id;
-      open = same ? null : nd.id;
+      open = root.__pfOpen = same ? null : nd.id;
       Object.keys(btns).forEach(function (id) {
         btns[id].classList.toggle('on', id === open);
       });
@@ -402,6 +402,12 @@
     if (any) scroller.appendChild(bands);
     root.appendChild(scroller);
     root.appendChild(detail);
+    // drawn again for a newer run: the router whose detail was open stays open
+    g.nodes
+      .filter(function (nd) {
+        return nd.id === root.__pfOpen;
+      })
+      .forEach(show);
 
     // the links are drawn once the nodes have a place on the page, and again whenever they move
     var outs = {},
@@ -597,10 +603,11 @@
   }
   function init() {
     document.querySelectorAll('.pr[data-spec]').forEach(function (r) {
-      if (r.__pr) return;
-      r.__pr = true;
+      var spec = r.getAttribute('data-spec');
+      if (r.__pr === spec) return; // drawn already, and it still says the same
+      r.__pr = spec;
       try {
-        render(r, JSON.parse(r.getAttribute('data-spec')));
+        render(r, JSON.parse(spec));
       } catch (e) {
         /* the table below carries the same facts */
       }
@@ -609,4 +616,5 @@
   window.PathRibbon = { mount: mount, icons: Object.keys(ICONS), init: init };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
+  document.addEventListener('pulse:updated', init);
 })();

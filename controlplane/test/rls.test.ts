@@ -6,11 +6,15 @@ import { sha256 } from '../src/auth';
 import { scheduleTick } from '../src/scheduler';
 import { assertText } from './dom';
 
-/** Runs fn the way a signed-in request does: scoped to one team. */
-const asTeam = <T>(orgId: string, fn: () => Promise<T>): Promise<T> =>
+/** Runs fn the way a signed-in request does: scoped to one team, and for some people to some folders of its checks. */
+const asTeam = <T>(
+  orgId: string,
+  fn: () => Promise<T>,
+  folders: string[] | null = null,
+): Promise<T> =>
   new Promise((resolve, reject) =>
     scopeHook(null, null, () => {
-      setScopeOrg(orgId);
+      setScopeOrg(orgId, folders);
       fn().then(resolve, reject);
     }),
   );
@@ -354,4 +358,69 @@ describe('row-level security', () => {
     );
   });
 });
-void AGENT_AUTH;
+
+describe('row-level security of jobs', () => {
+  let ctx: TestCtx;
+  let A: string, B: string;
+  before(async () => {
+    ctx = await makeApp();
+    const { rows } = await ctx.db.query<{ id: string }>(
+      `INSERT INTO orgs (slug, name) VALUES ('alpha', 'Alpha'), ('beta', 'Beta') RETURNING id`,
+    );
+    [A, B] = rows.map((r) => r.id);
+  });
+  after(() => ctx.close());
+
+  it('shows a job to its team, and to someone limited to some folders when they may see its check', async () => {
+    const { rows: agents } = await ctx.db.query<{ id: string }>(
+      `INSERT INTO agents (name, site, token_hash, org_id) VALUES ('rls-a', 'x', 'rls-a', $1), ('rls-b', 'x', 'rls-b', $2) RETURNING id`,
+      [A, B],
+    );
+    await ctx.db.query(
+      `INSERT INTO checks (slug, name, type, target, interval_seconds, org_id, group_name, enabled)
+       VALUES ('j-web', 'j-web', 'http', 'https://x.test', 60, $1, 'web', false), ('j-erp', 'j-erp', 'http', 'https://x.test', 60, $1, 'erp', false),
+              ('j-beta', 'j-beta', 'http', 'https://x.test', 60, $2, 'web', false)`,
+      [A, B],
+    );
+    const queue = `INSERT INTO jobs (check_id, agent_id, status) SELECT id, $2, $3 FROM checks WHERE slug = $1`;
+    await ctx.db.query(queue, ['j-web', agents[0].id, 'pending']);
+    await ctx.db.query(queue, ['j-erp', agents[0].id, 'pending']);
+    await ctx.db.query(queue, ['j-beta', agents[1].id, 'pending']);
+    // one from before jobs had a team of their own
+    await ctx.db.query(queue, ['j-erp', agents[0].id, 'done']);
+    await ctx.db.query(`UPDATE jobs SET org_id = NULL, lane = NULL WHERE status = 'done'`);
+    const seen = async () =>
+      (
+        await ctx.db.query(
+          `SELECT c.slug || ' ' || j.status AS job FROM jobs j JOIN checks c ON c.id = j.check_id ORDER BY 1`,
+        )
+      ).rows.map((r) => r.job);
+    const count = async () =>
+      Number((await ctx.db.query('SELECT count(*) FROM jobs')).rows[0].count);
+    assert.deepEqual(await asTeam(A, seen), ['j-erp done', 'j-erp pending', 'j-web pending']);
+    assert.deepEqual(await asTeam(B, seen), ['j-beta pending']);
+    assert.equal(await asTeam(A, count), 3, 'without a look at the checks too');
+    assert.equal(await asTeam(A, count, ['web']), 1);
+    assert.equal(await asTeam(A, count, ['erp']), 2);
+    assert.equal(await asTeam(A, count, []), 0);
+    const cancel = async () =>
+      (await ctx.db.query('UPDATE jobs SET cancelled_at = now()')).rowCount;
+    assert.equal(await asTeam(A, cancel, ['web']), 1, 'only theirs can be changed');
+    const add = async (slug: string, folders: string[] | null) => {
+      const { rows } = await ctx.db.query('SELECT id FROM checks WHERE slug = $1', [slug]);
+      const values = [rows[0].id, agents[0].id, A];
+      return asTeam(
+        A,
+        () =>
+          ctx.db.query(
+            `INSERT INTO jobs (check_id, agent_id, manual, org_id, lane) VALUES ($1, $2, true, $3, 'manual')`,
+            values,
+          ),
+        folders,
+      );
+    };
+    await add('j-web', ['web']);
+    await assert.rejects(add('j-erp', ['web']), /row-level security/, 'a check they cannot see');
+    await assert.rejects(add('j-beta', null), /row-level security/, 'a check of another team');
+  });
+});

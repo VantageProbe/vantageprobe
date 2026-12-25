@@ -191,7 +191,16 @@ describe('late result after lease expiry', () => {
     ).rows[0].n;
     assert.equal(firing, 0, 'a late older failure must not fire consecutive alerts');
 
-    const dup = await postResult(ctx, stale.job_id, 'failed', lateStarted);
-    assert.equal(dup.statusCode, 409);
+    // The agent sends it again when the answer got lost on the way
+    const again = await postResult(ctx, stale.job_id, 'failed', lateStarted);
+    assert.equal(again.statusCode, 200, again.body);
+    assert.deepEqual(
+      (
+        await ctx.db.query<{ uid: string }>(
+          `SELECT uid FROM runs WHERE test_id = 'fence' ORDER BY ts`,
+        )
+      ).rows.map((r) => r.uid),
+      [`job-${stale.job_id}`, `job-${fresh.job_id}`],
+    );
   });
 });

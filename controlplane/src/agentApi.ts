@@ -1,5 +1,3 @@
-import { outboundFetch } from './destinations';
-import { jobConfig, teamBrowserSettings } from './browsersettings';
 import { freeName, nameFromHost, renameAgent } from './agentnames';
 import { RateLimiter, limited } from './ratelimit';
 import { contentType, evidenceFor, objectClient, walk } from './evidence';
@@ -7,10 +5,8 @@ import { PlanError, fetchPictures, issueLinks, missingFiles, readPlan } from './
 import { readReported } from './regions';
 import { parseSysinfo } from './agentsysinfo';
 import { parseHealth } from './agenthealth';
-import { peersFor, readEcho } from './a2a';
-import { evaluateAlerts, type FetchLike } from './alerts';
-import { evaluateSlos } from './slo';
-import { claim as claimEvaluation, evaluateRun } from './pendingeval';
+import { readEcho } from './a2a';
+import { picturesCompared } from './pendingeval';
 import { MAX_SHOT_BYTES, compareRunShots, visualError, type VisualRun } from './visualrun';
 import { S3Error } from './s3';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -20,20 +16,20 @@ import path from 'node:path';
 import { Readable, Transform, pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 import * as tar from 'tar';
-import { Q, setScopeOrg } from './db';
+import { asSystem, Q, setScopeOrg } from './db';
 import { sha256 } from './auth';
 import { getRepo, orgTestsDir } from './testrepo';
 import { serveTrust } from './certstore';
 import { jpegFromBase64 } from './framestore';
 import { cleanLiveSteps, storeLive } from './livestore';
-import { HttpError, ingestResult, type Deps } from './ingest';
-import { resolveJob } from './variables';
-import { inboxReadKey } from './inbox';
-import { registerRecordingAgent, takeRecording } from './recording';
+import { HttpError } from './httperror';
+import { cut } from './bulk';
+import { BusyError, Coalescer } from './coalesce';
+import { resultIntake, type AgentRow, type Deps } from './ingest';
+import { jobDesk, wantedByOlder, wantedOf, type Wanted } from './leasing';
+import { registerRecordingAgent } from './recording';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** With job notifications a waiting request still looks again this often, in case one was lost. */
-const SAFETY_MS = 10_000;
 /** The most a compressed request body may expand to. */
 const MAX_INFLATED = 64 * 1024 * 1024;
 /** Most results accepted in one batch. */
@@ -82,6 +78,35 @@ async function extractLimited(
 
 export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
   const { db, cfg } = deps;
+  const takeIn = resultIntake(deps);
+  const desk = jobDesk(deps);
+
+  /** The agents with these tokens, looked up together for the requests that arrive together. Never remembered: a removed agent is out at once. */
+  type Caller = AgentRow & { org_slug: string; name_auto: boolean };
+  const callers = new Coalescer<string, Caller | undefined>(
+    (_, hashes) =>
+      asSystem(async () => {
+        const { rows } = await db.query<Caller & { token_hash: string }>(
+          `SELECT a.token_hash, a.id, a.name, a.site, a.enabled, a.org_id, a.name_auto, a.provider, a.region, o.slug AS org_slug,
+                  coalesce(a.last_seen < now() - interval '10 seconds', true) AS quiet
+             FROM agents a JOIN orgs o ON o.id = a.org_id WHERE a.token_hash = ANY($1::text[])`,
+          [hashes],
+        );
+        const byHash = new Map(rows.map(({ token_hash, ...agent }) => [token_hash, agent]));
+        return hashes.map((h) => {
+          const agent = byHash.get(h);
+          return agent && { ...agent };
+        });
+      }),
+    { perKey: 2, maxItems: 500, maxWaitMs: 15_000 },
+  );
+
+  // A server that stops answers the requests that wait for jobs at once, so the agents ask another one and it does not have to wait for them.
+  let closing = false;
+  app.addHook('preClose', async () => {
+    closing = true;
+    deps.wake?.wakeAll();
+  });
 
   const agentLimit = new RateLimiter(cfg.agentRatePerMin),
     badAgentTokens = new RateLimiter(cfg.agentRatePerMin > 0 ? 60 : 0);
@@ -136,22 +161,21 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
         const h = req.headers.authorization;
         const token = h?.startsWith('Bearer ') ? h.slice(7).trim() : '';
         if (!token) return reply.code(401).send({ error: 'missing bearer token' });
-        const { rows } = await db.query(
-          'SELECT a.id, a.name, a.site, a.enabled, a.org_id, a.name_auto, o.slug AS org_slug FROM agents a JOIN orgs o ON o.id = a.org_id WHERE a.token_hash = $1',
-          [sha256(token)],
-        );
-        if (!rows[0]) {
+        const agent = await callers.add('', sha256(token));
+        if (!agent) {
           if (limited(badAgentTokens, `bad:${req.ip}`, reply)) return reply;
           return reply.code(401).send({ error: 'invalid token' });
         }
-        if (limited(agentLimit, `agent:${rows[0].id}`, reply)) return reply;
-        req.agent = rows[0];
-        setScopeOrg(rows[0].org_id);
+        if (limited(agentLimit, `agent:${agent.id}`, reply)) return reply;
+        req.agent = agent;
+        setScopeOrg(agent.org_id);
       });
 
       api.setErrorHandler((error: unknown, _req, reply) => {
         const err = error as Error & { statusCode?: number };
         if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });
+        if (err instanceof BusyError)
+          return reply.code(503).header('retry-after', '5').send({ error: err.message });
         const status = err.statusCode ?? 500;
         if (status >= 500) console.error(err);
         return reply.code(status).send({ error: status >= 500 ? 'internal error' : err.message });
@@ -248,126 +272,57 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
         return reply.send({
           ok: true,
           enabled: req.agent!.enabled,
-          features: ['gzip', 'batch', 'channel'],
+          features: ['gzip', 'batch', 'channel', 'lanes', 'additions'],
           echo_key: upd.rows[0]?.echo_key ?? '',
         });
       });
 
-      api.get('/jobs/next', async (req, reply) => {
+      /** Answers with jobs as soon as there are any, or after as long as the agent wants to wait with nothing (204). */
+      const next = async (req: FastifyRequest, reply: FastifyReply, wanted: Wanted) => {
         const agent = req.agent!;
         if (!agent.enabled) return reply.code(403).send({ error: 'agent is disabled' });
-        const wait = Math.min(
-          Math.max(Number((req.query as { wait?: string }).wait ?? 0) || 0, 0),
-          30,
-        );
+        const { wait, room, many } = wanted;
         const deadline = Date.now() + wait * 1000;
-        // an agent that is running a browser test says so (browser=0): it is handed no second one until the first ends
-        const browserFree = (req.query as { browser?: string }).browser !== '0';
-        // an agent whose other slots are all taken asks for browser tests only (only=browser), so nothing else is leased to wait with its lease running
-        const browserOnly = (req.query as { only?: string }).only === 'browser';
-        await db.query('UPDATE agents SET last_seen = now() WHERE id = $1', [agent.id]);
-        const gone = () => req.raw.destroyed || req.socket.destroyed;
-        for (;;) {
-          // An agent that hung up while this request waited is not handed a job: nobody would read it, and it would sit leased until it expired.
-          if (gone()) return reply.code(204).send();
-          // Subscribe before looking, so a job queued between the look and the wait wakes this
-          // request instead of being missed.
-          const sub = deps.wake?.live ? deps.wake.subscribe(agent.id) : undefined;
-          let rows: any[];
+        for (let lost = wanted.lost; ; lost = undefined) {
+          // Subscribe before looking, so a job queued between the look and the wait wakes this request instead of being missed.
+          const sub = deps.wake?.live
+            ? deps.wake.subscribe(agent.id, wanted.lost?.question)
+            : undefined;
+          // An agent that hung up, or has asked anew since, is handed nothing: it would not read it.
+          const over = () => reply.raw.destroyed || req.socket.destroyed || sub?.dropped === true;
           try {
-            // a person asked this agent to record a browser test: that comes before queued checks, since they are waiting for it
-            const rec = await takeRecording(db, cfg, agent.id);
-            if (rec) {
-              sub?.cancel();
-              return reply.send({ record: rec });
+            // (told to come back when it says an answer was lost, since that has not been looked at)
+            if (closing) return reply.code(lost ? 503 : 204).send();
+            const handed = await desk.ask({ agent, room, many, lost, over });
+            const { jobs, record } = handed;
+            if (record || jobs.length) {
+              if (over()) {
+                await desk.giveBack(agent, handed);
+                return reply.code(204).send();
+              }
+              if (!many) return reply.send(record ? { record } : jobs[0]);
+              return reply.send(record ? { jobs, record } : { jobs });
             }
-            ({ rows } = await db.query(Q.lease, [agent.id, browserFree, browserOnly]));
-          } catch (e) {
+            const left = deadline - Date.now();
+            if (left <= 0) return reply.code(204).send();
+            // Until a job is queued for it, or for as long as it wants to wait. Without notifications: a second, then look again.
+            if (sub) await sub.wait(left);
+            else await sleep(Math.min(1000, left));
+            if (over()) return reply.code(204).send();
+          } finally {
             sub?.cancel();
-            throw e;
           }
-          if (rows[0] && gone()) {
-            // hung up between asking and being handed a job: give it back at once instead of letting the lease run out
-            sub?.cancel();
-            await db.query(
-              `UPDATE jobs SET status = 'expired', finished_at = now() WHERE id = $1 AND agent_id = $2 AND status = 'leased'`,
-              [rows[0].job_id, agent.id],
-            );
-            return reply.code(204).send();
-          }
-          if (rows[0]) {
-            sub?.cancel();
-            const r = rows[0];
-            // What the check does not say is filled in: the network path (and the proxy, when there is one) is part of every check that has one, and a
-            // browser test gets the team's defaults for how it runs. The agent therefore needs no setting to be on. This comes first, so a secret named
-            // in a team default (a header) is filled in like one the check names itself.
-            const withDefaults = {
-              ...r,
-              config: jobConfig(
-                r.type,
-                r.config as Record<string, unknown>,
-                r.type === 'browser' || r.type === 'http' || r.type === 'api'
-                  ? await teamBrowserSettings(db, agent.org_id)
-                  : null,
-              ),
-            };
-            // Team secrets are filled in here, per lease, so agents never hold them at rest.
-            const s = await resolveJob(db, cfg, agent.org_id, withDefaults);
-            // an agent-to-agent check: the agents this one should test, with the team's key, worked
-            // out now so the list is current
-            if (r.type === 'a2a')
-              s.config = {
-                ...(s.config as Record<string, unknown>),
-                peers: await peersFor(
-                  db,
-                  agent.org_id,
-                  agent.id,
-                  (s.config ?? {}) as Record<string, unknown>,
-                ),
-              };
-            return reply.send({
-              job_id: Number(r.job_id),
-              // A person pressed Run now on a browser or API check and is watching: the agent streams the
-              // steps (and for a browser, a picture of the page).
-              ...(r.manual === true && (r.type === 'browser' || r.type === 'api')
-                ? { live: true }
-                : {}),
-              // an on-demand test can be cancelled by the person watching it: the agent asks (see /jobs/:id/cancelled) and stops it
-              ...(r.manual === true ? { manual: true } : {}),
-              // a browser test may read a code sent by text or email (Library → Connections): a key for its own team's inboxes, for the length of the run
-              ...(r.type === 'browser'
-                ? {
-                    inbox_key: await inboxReadKey(
-                      db,
-                      agent.org_id,
-                      Number(r.timeout_seconds ?? 300) + 900,
-                    ),
-                  }
-                : {}),
-              check: {
-                id: r.check_id,
-                slug: r.slug,
-                type: r.type,
-                target: s.target,
-                timeout_seconds: r.timeout_seconds,
-                config: s.config,
-                ...(Object.keys(s.env).length ? { env: s.env } : {}),
-                ...(s.missing.length ? { missing_secrets: s.missing } : {}),
-                ...(Object.keys(s.external).length ? { external_secrets: s.external } : {}),
-                ...(s.missingVars.length ? { missing_vars: s.missingVars } : {}),
-              },
-            });
-          }
-          if (Date.now() >= deadline || req.raw.destroyed) {
-            sub?.cancel();
-            return reply.code(204).send();
-          }
-          // With notifications: sleep until one arrives (or the safety interval, or the deadline).
-          // Without: look again in a second.
-          if (sub) await sub.wait(Math.min(SAFETY_MS, deadline - Date.now()));
-          else await sleep(1000);
         }
-      });
+      };
+      // A POST, because handing out a job is not something to repeat: when a connection breaks, HTTP clients and proxies send a GET once more
+      // without a word to anybody, and the jobs in the first answer would wait until their leases run out.
+      api.post('/jobs/next', { bodyLimit: 256 * 1024 }, (req, reply) =>
+        next(req, reply, wantedOf(req.body)),
+      );
+      // How agents from before that ask.
+      api.get('/jobs/next', (req, reply) =>
+        next(req, reply, wantedByOlder(req.query as Record<string, unknown>)),
+      );
 
       // Progress of an on-demand browser or API run, for the live page: the steps so far (a failed
       // one with its error) and, for a browser, the latest small picture of the page.
@@ -417,10 +372,9 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
           .send({ cancelled: r.rows[0]?.cancelled === true });
       });
 
-      // An agent that is stopping gives back the job it was running and will not report, so the check is scheduled again at once instead of
-      // after the lease runs out. Only the agent that holds the lease can do it; an answered or unknown job is left as it is.
       // An agent that has just started holds no jobs: whatever the control plane still shows as leased to it belongs to a process that is gone
-      // (a crash, a killed container). Freeing those lets its checks run again now instead of when each lease runs out.
+      // (a crash, a killed container). Closing those lets its checks run again when they are next due instead of when each lease runs out.
+      // They do not go back in the queue: one of them may be what stopped it.
       api.post('/jobs/release-all', async (req) => {
         const r = await db.query(
           `UPDATE jobs SET status = 'expired', finished_at = now() WHERE agent_id = $1 AND status = 'leased'`,
@@ -429,28 +383,27 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
         return { released: r.rowCount ?? 0 };
       });
 
+      // An agent that is stopping gives back a job it was handed and will not report. Only the agent that holds the lease can do it; an
+      // answered or unknown job is left as it is.
       api.post('/jobs/:jobId/release', async (req, reply) => {
         const agent = req.agent!;
         const id = Number((req.params as { jobId: string }).jobId);
         if (!Number.isInteger(id)) return reply.code(400).send({ error: 'bad job id' });
-        const r = await db.query(
-          `UPDATE jobs SET status = 'expired', finished_at = now() WHERE id = $1 AND agent_id = $2 AND status = 'leased' RETURNING id`,
-          [id, agent.id],
-        );
+        const r = await db.query(Q.release, [id, agent.id]);
         return { released: (r.rowCount ?? 0) > 0 };
       });
 
       api.post('/results', { bodyLimit: 10 * 1024 * 1024 }, async (req, reply) => {
         const agent = req.agent!;
         if (!agent.enabled) return reply.code(403).send({ error: 'agent is disabled' });
-        const out = await ingestResult(deps, agent, req.body as never);
+        const [out] = await takeIn(agent, [req.body]);
+        if ('error' in out) return reply.code(out.status).send({ error: out.error });
         return reply.send({ ok: true, uid: out.uid });
       });
 
-      // Several finished results at once. Each is judged on its own: 'ok' (stored), 'invalid' (the
-      // job is not open any more, or the result is malformed: the
-      // agent should drop it) or 'retry' (a failure on our side: the agent keeps it and tries
-      // again). Results are stored a few at a time.
+      // Several finished results at once, and what is added to runs that were reported before (runadditions.ts). Each is answered on its own:
+      // 'ok' (stored, now or when it came before), 'invalid' (the run was cancelled, or the result is malformed: the agent drops it) or
+      // 'retry' (a failure on our side: the agent keeps it and tries again). Without any results it only says that results can be sent.
       api.post('/results/batch', { bodyLimit: 16 * 1024 * 1024 }, async (req, reply) => {
         const agent = req.agent!;
         if (!agent.enabled) return reply.code(403).send({ error: 'agent is disabled' });
@@ -458,79 +411,27 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
         if (!Array.isArray(items)) return reply.code(400).send({ error: 'results must be a list' });
         if (items.length > MAX_BATCH)
           return reply.code(413).send({ error: `at most ${MAX_BATCH} results per request` });
-        const out: { job_id: unknown; status: 'ok' | 'invalid' | 'retry'; error?: string }[] =
-          new Array(items.length);
-        let next = 0;
-        const worker = async () => {
-          for (;;) {
-            const i = next++;
-            if (i >= items.length) return;
-            const it = items[i] as { job_id?: unknown };
-            try {
-              await ingestResult(deps, agent, it as never);
-              out[i] = { job_id: it?.job_id, status: 'ok' };
-            } catch (e) {
-              if (e instanceof HttpError && e.status < 500)
-                out[i] = { job_id: it?.job_id, status: 'invalid', error: e.message };
-              else {
-                console.error('batch result failed:', (e as Error).message);
-                out[i] = { job_id: it?.job_id, status: 'retry', error: 'internal error' };
-              }
-            }
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
-        return reply.send({ results: out });
+        const out = await takeIn(agent, items);
+        return reply.send({
+          results: out.map((o, i) => {
+            const job_id = (items[i] as { job_id?: unknown } | null)?.job_id;
+            if (!('error' in o)) return { job_id, status: 'ok' };
+            return { job_id, status: o.status < 500 ? 'invalid' : 'retry', error: o.error };
+          }),
+        });
       });
 
       /**
-       * The pictures of a run have been compared. The alert rules and SLOs for a passed result of a check that compares pictures were held
-       * for this moment (see pendingeval.ts): a changed picture fails the run and they run on the failure, otherwise on the pass.
+       * The pictures of a run have been compared. The alert rules look at a passed result of a check that compares pictures only now (see
+       * pendingeval.ts). A picture that changed fails the run that took it, although its result was already accepted as passed.
        */
-      const settleEvaluation = async (uid: string, visual: VisualRun | null) => {
-        const waiting = await claimEvaluation(db, uid);
-        if (visual?.failRun) await failForVisualChange(uid, visual);
-        else if (waiting)
-          await evaluateRun({ db, cfg, fetch: deps.fetch, mail: deps.mail }, waiting);
-      };
-
-      /** A picture that changed fails the run that took it (the result was already accepted as passed), and the alert rules look at the run again. */
-      const failForVisualChange = async (uid: string, visual: VisualRun) => {
-        const done = await db.query(
-          `UPDATE runs SET status = 'failed', error = $2 WHERE uid = $1 AND status = 'passed' RETURNING check_id, test_id, agent_uuid, agent_id`,
-          [uid, visualError(visual.failing).slice(0, 1000)],
+      const settleEvaluation = (agent: AgentRow, uid: string, visual: VisualRun | null) =>
+        picturesCompared(
+          deps,
+          agent.org_id,
+          uid,
+          visual?.failRun ? cut(visualError(visual.failing), 1000) : null,
         );
-        const r = done.rows[0];
-        if (!r) return;
-        try {
-          await evaluateAlerts(
-            db,
-            cfg,
-            {
-              checkId: r.check_id,
-              checkSlug: r.test_id,
-              agentId: r.agent_uuid,
-              agentName: r.agent_id,
-              runUid: uid,
-            },
-            deps.fetch as FetchLike | undefined,
-            deps.mail,
-          );
-        } catch (e) {
-          console.error('alert evaluation failed:', (e as Error).message);
-        }
-        try {
-          await evaluateSlos(
-            db,
-            cfg,
-            r.check_id,
-            (deps.fetch ?? outboundFetch) as FetchLike,
-            deps.mail,
-          );
-        } catch (e) {
-          console.error('slo evaluation failed:', (e as Error).message);
-        }
-      };
 
       /** A job id is digits and nothing else ("1e3", "0x10" and "1.5" are not ids). */
       const plainJobId = (req: FastifyRequest): number | null => {
@@ -570,7 +471,7 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
             hasReport ? `${uid}/html/index.html` : null,
             uid,
           ]);
-          await settleEvaluation(uid, visual);
+          await settleEvaluation(req.agent!, uid, visual);
           return reply.send({
             ok: true,
             report: hasReport,
@@ -673,7 +574,7 @@ export function registerAgentApi(app: FastifyInstance, deps: Deps): void {
             hasReport ? `${uid}/html/index.html` : null,
             uid,
           ]);
-          await settleEvaluation(uid, visual);
+          await settleEvaluation(req.agent!, uid, visual);
           return reply.send({
             ok: true,
             report: hasReport,

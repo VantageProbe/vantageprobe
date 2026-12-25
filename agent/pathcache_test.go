@@ -2,44 +2,142 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func hopsOf(ip string) []Hop {
-	return []Hop{{Hop: 1, IP: &ip}}
+// forgetPaths has every path and proxy measured anew.
+func forgetPaths() {
+	for _, forget := range []func(){
+		func() { paths.mu.Lock(); defer paths.mu.Unlock(); paths.known = nil },
+		func() { proxies.mu.Lock(); defer proxies.mu.Unlock(); proxies.known = nil },
+	} {
+		forget()
+	}
 }
 
-func TestAPathMeasuredRecentlyIsReusedAndSaysWhenItWasMeasured(t *testing.T) {
-	pathMu.Lock()
-	pathCache = map[string]cachedPath{}
-	pathMu.Unlock()
-	calls := 0
-	measure := func() ([]Hop, string, *MultiPath) { calls++; return hopsOf("192.0.2.1"), "n", nil }
-	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	if _, _, _, at := pathFor("site|a:443", 5*time.Minute, false, t0, measure); calls != 1 || !at.Equal(t0) {
-		t.Fatal("measured the first time")
+// withNetwork is what a finished run looks like once all that was measured for it is there.
+func withNetwork(c Check, out runOutput) runOutput {
+	return whole(startNetwork(c).finish(out))
+}
+
+func whole(out runOutput) runOutput {
+	if l := out.Result.late; l != nil {
+		l.wait(nil)
+		out.Result.Data, out.Result.late = l.into(out.Result.Data), nil
 	}
-	if _, _, _, at := pathFor("site|a:443", 5*time.Minute, false, t0.Add(2*time.Minute), measure); calls != 1 || !at.Equal(t0) {
-		t.Fatalf("reused within five minutes, and it is the earlier time that is reported: %d %v", calls, at)
+	return out
+}
+
+func without(c Check, key string) Check {
+	cfg := maps.Clone(c.Config)
+	if cfg == nil {
+		cfg = map[string]any{}
 	}
-	if _, _, _, _ = pathFor("site|a:443", 5*time.Minute, true, t0.Add(3*time.Minute), measure); calls != 2 {
-		t.Fatal("a failing run measures afresh")
-	}
-	if _, _, _, _ = pathFor("site|a:443", 5*time.Minute, false, t0.Add(9*time.Minute), measure); calls != 3 {
-		t.Fatal("measured again after the time is up")
-	}
-	if _, _, _, _ = pathFor("site|b:443", 5*time.Minute, false, t0.Add(9*time.Minute), measure); calls != 4 {
-		t.Fatal("each destination has its own")
-	}
-	// nothing is cached when nothing answered
-	empty := 0
-	for i := 0; i < 2; i++ {
-		pathFor("site|c:443", 5*time.Minute, false, t0, func() ([]Hop, string, *MultiPath) { empty++; return nil, "no answer", nil })
-	}
-	if empty != 2 {
-		t.Fatal("an empty path is tried again, not remembered")
-	}
+	cfg[key] = false
+	c.Config = cfg
+	return c
+}
+
+// withNetworkPath looks at the path alone, withProxyMetrics at the proxy alone.
+func withNetworkPath(c Check, out runOutput) runOutput {
+	return withNetwork(without(c, "proxy_metrics"), out)
+}
+func withProxyMetrics(c Check, out runOutput) runOutput {
+	return withNetwork(without(c, "network_path"), out)
+}
+
+func TestAMeasurementIsSharedReusedAndMadeAgainInTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var k keeper[int]
+		calls := 0
+		take := func(window time.Duration) (val int, waited time.Duration) {
+			began := time.Now()
+			m := k.get("a", window, func() (int, bool) {
+				calls++
+				n := calls
+				time.Sleep(5 * time.Second)
+				return n, true
+			})
+			<-m.done
+			return m.val, time.Since(began)
+		}
+		// two at the same moment are one measurement
+		var both sync.WaitGroup
+		for range 2 {
+			both.Go(func() {
+				if v, waited := take(5 * time.Minute); v != 1 || waited != 5*time.Second {
+					t.Errorf("%d after %v", v, waited)
+				}
+			})
+		}
+		both.Wait()
+		// a run every 30 seconds always finds one that is not older than five minutes
+		for i := range 60 {
+			time.Sleep(30 * time.Second)
+			if _, waited := take(5 * time.Minute); waited != 0 {
+				t.Fatalf("run %d waited %v", i, waited)
+			}
+		}
+		if calls < 6 || calls > 8 {
+			t.Fatalf("%d measurements in half an hour", calls)
+		}
+		// one that comes seldom has its own made, and is not measured for in between
+		time.Sleep(20 * time.Minute)
+		before := calls
+		if v, waited := take(5 * time.Minute); v != before+1 || waited != 5*time.Second {
+			t.Fatalf("%d after %v", v, waited)
+		}
+		// a failing run takes nothing older than a minute
+		time.Sleep(90 * time.Second)
+		if v, _ := take(time.Minute); v != before+2 {
+			t.Fatalf("a failing run got %d", v)
+		}
+		time.Sleep(3 * time.Hour)
+		k.get("b", time.Minute, func() (int, bool) { return 0, true })
+		synctest.Wait()
+		if len(k.known) != 1 {
+			t.Fatalf("what nobody asks for any more is still there: %d", len(k.known))
+		}
+	})
+}
+
+func TestOneThatFoundNothingServesForAMinuteOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var k keeper[int]
+		calls := 0
+		get := func() { <-k.get("a", 5*time.Minute, func() (int, bool) { calls++; return 0, false }).done }
+		get()
+		get()
+		if calls != 1 {
+			t.Fatalf("%d", calls)
+		}
+		time.Sleep(61 * time.Second)
+		get()
+		if calls != 2 {
+			t.Fatalf("%d", calls)
+		}
+	})
+}
+
+func TestATraceThatWaitsTooLongForOthersIsGivenUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := keeper[string]{slots: make(chan struct{}, 1), crowded: "crowded"}
+		slow := func() (string, bool) { time.Sleep(90 * time.Second); return "found", true }
+		first := k.get("a", time.Hour, slow)
+		synctest.Wait()
+		second := k.get("b", time.Hour, slow)
+		<-second.done
+		<-first.done
+		if first.val != "found" || second.val != "crowded" || second.good {
+			t.Fatalf("%q %q", first.val, second.val)
+		}
+	})
 }
 
 func TestTheReuseTimeIsTheChecksToChoose(t *testing.T) {
@@ -84,7 +182,7 @@ func TestTheNetworkPathIsOnUnlessTheAgentIsToldNotTo(t *testing.T) {
 	}
 	// off for the agent, but a check that asks by name still gets it
 	in := runOutput{Result: Result{Status: "passed", Data: mustJSON(map[string]any{"status_code": 200})}}
-	if out := startNetworkPath(Check{Type: "http", Target: "https://x.example"})(in); string(out.Result.Data) != string(in.Result.Data) {
+	if out := withNetworkPath(Check{Type: "http", Target: "https://x.example"}, in); string(out.Result.Data) != string(in.Result.Data) {
 		t.Fatal("agent-wide off leaves the data alone")
 	}
 }
@@ -92,32 +190,65 @@ func TestTheNetworkPathIsOnUnlessTheAgentIsToldNotTo(t *testing.T) {
 func TestThePathIsMeasuredWhileTheCheckRunsAndFoldedIntoItsResult(t *testing.T) {
 	bin, _ := fakeMTR(t, sampleMTR)
 	t.Setenv("MTR_BIN", bin)
-	pathMu.Lock()
-	pathCache = map[string]cachedPath{}
-	pathMu.Unlock()
-	c := Check{Type: "http", Target: "https://shop.example.com/", Config: map[string]any{"network_path": true, "proxy": "direct"}}
-	finish := startNetworkPath(c)
-	out := finish(runOutput{Result: Result{Status: "passed", Data: mustJSON(map[string]any{"status_code": 200})}})
+	forgetPaths()
+	c := Check{Type: "http", Target: "https://shop.example.com/", Config: map[string]any{"network_path": true, "proxy": "direct", "rdns": false}}
+	run := startNetwork(c)
+	<-run.path.done // it is there before the check is over
+	out := run.finish(runOutput{Result: Result{Status: "passed", Data: mustJSON(map[string]any{"status_code": 200})}})
 	var d map[string]any
 	_ = json.Unmarshal(out.Result.Data, &d)
-	if hs, _ := d["hops"].([]any); len(hs) == 0 || d["path_target"] != "shop.example.com" || d["status_code"] != float64(200) {
+	if hs, _ := d["hops"].([]any); out.Result.late != nil || len(hs) == 0 || d["path_target"] != "shop.example.com" || d["status_code"] != float64(200) {
 		t.Fatalf("the hops join the result and the result is kept: %s", out.Result.Data)
 	}
 	if d["path_measured_at"] != nil {
 		t.Fatalf("a path measured for this run does not say it was reused: %v", d["path_measured_at"])
 	}
-	// the next run, a moment later, reuses it and says when it was measured
-	finish2 := startNetworkPath(c)
-	pathMu.Lock()
-	k := "site|shop.example.com:443"
-	cp := pathCache[k]
-	cp.at = time.Now().Add(-3 * time.Minute)
-	pathCache[k] = cp
-	pathMu.Unlock()
-	out2 := finish2(runOutput{Result: Result{Status: "passed"}})
+	// the next run reuses it and says when it was measured
+	paths.mu.Lock()
+	paths.known["site|shop.example.com:443"].last.at = time.Now().Add(-3 * time.Minute)
+	paths.mu.Unlock()
+	out2 := startNetwork(c).finish(runOutput{Result: Result{Status: "passed"}})
 	var d2 map[string]any
 	_ = json.Unmarshal(out2.Result.Data, &d2)
-	if d2["path_measured_at"] == nil {
+	if out2.Result.late != nil || d2["path_measured_at"] == nil {
 		t.Fatalf("a reused path says when it was measured: %s", out2.Result.Data)
+	}
+	// that is too old for a run that fails, which does not wait for the new one either
+	run = startNetwork(c)
+	out3 := run.finish(runOutput{Result: Result{Status: "failed"}})
+	if out3.Result.late == nil || strings.Contains(string(out3.Result.Data), "hops") || !strings.Contains(string(out3.Result.Data), "shop.example.com") {
+		t.Fatalf("it measures again, beside the result: %s", out3.Result.Data)
+	}
+	if all := string(whole(out3).Result.Data); !strings.Contains(all, `"hops"`) || strings.Contains(all, "path_measured_at") {
+		t.Fatalf("%s", all)
+	}
+}
+
+func TestWhatFollowsLaterHoldsNoSecretEither(t *testing.T) {
+	bin, _ := fakeMTR(t, sampleMTR)
+	t.Setenv("MTR_BIN", bin)
+	forgetPaths()
+	c := Check{Type: "http", Target: "https://hidden-host.example.com/", Config: map[string]any{"network_path": true, "proxy": "direct", "rdns": false}}
+	out := scrubOutput(startNetwork(c).finish(runOutput{Result: Result{Status: "failed"}}), map[string]string{"HOST": "hidden-host"})
+	if out.Result.late == nil {
+		t.Fatal("nothing follows")
+	}
+	out.Result.late.wait(nil)
+	if s := string(out.Result.Data) + string(out.Result.late.adds()); strings.Contains(s, "hidden-host") || !strings.Contains(s, "***.example.com") {
+		t.Fatalf("%s", s)
+	}
+}
+
+func TestAProxyWithoutLossSaysSo(t *testing.T) {
+	for want, st := range map[string]proxyStats{
+		`{"used":true,"address":"p:1","sent":3,"min_ms":1,"avg_ms":1,"max_ms":1,"received":3,"loss_pct":0,"jitter_ms":0}`: {Used: true, Address: "p:1", Sent: 3, Received: 3, MinMs: 1, AvgMs: 1, MaxMs: 1},
+		`{"used":true,"sent":3,"received":0,"loss_pct":100}`:                                                              {Used: true, Sent: 3, LossPct: 100},
+		`{"used":true,"address":"p:1"}`:                                                                                   {Used: true, Address: "p:1"},
+	} {
+		var a, b any
+		got := mustJSON(st)
+		if json.Unmarshal(got, &a) != nil || json.Unmarshal([]byte(want), &b) != nil || !reflect.DeepEqual(a, b) {
+			t.Errorf("%s\nwant %s", got, want)
+		}
 	}
 }

@@ -49,6 +49,9 @@ func TestResultMatchesSchema(t *testing.T) {
 	inGo := map[string]bool{}
 	for i := 0; i < rt.NumField(); i++ {
 		f := rt.Field(i)
+		if !f.IsExported() {
+			continue
+		}
 		tag := f.Tag.Get("json")
 		name, opts, _ := strings.Cut(tag, ",")
 		if name == "" || name == "-" {

@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
+import { mapLimit } from './coalesce';
 
 /** A small S3 client (AWS Signature V4, path-style) for evidence files. It works with any S3-compatible store, such as SeaweedFS, Ceph or Garage that you host yourself. No SDK. */
 export interface S3Config {
@@ -13,28 +14,6 @@ export interface S3Config {
   prefix: string;
   /** The address agents use to reach the store when it is not the one the control plane uses (a different name inside and outside a network). */
   publicEndpoint?: string;
-}
-
-/** Runs `fn` over `items`, at most `limit` at a time, and stops at the first failure. */
-export async function mapLimit<T>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  let failed: unknown = null;
-  const worker = async () => {
-    while (failed === null && next < items.length) {
-      const i = next++;
-      try {
-        await fn(items[i]);
-      } catch (e) {
-        failed ??= e ?? new Error('failed');
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  if (failed !== null) throw failed;
 }
 
 const sha256 = (d: string | Buffer) => createHash('sha256').update(d).digest('hex');

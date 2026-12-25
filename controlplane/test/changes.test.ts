@@ -1,9 +1,17 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, VIEWER, addCheckVia, enc, form, makeApp, type TestCtx } from './helpers';
+import {
+  ADMIN,
+  VIEWER,
+  addCheckVia,
+  enc,
+  form,
+  lookAtRules,
+  makeApp,
+  type TestCtx,
+} from './helpers';
 import { sha256 } from '../src/auth';
 import { classifyError, explainRun } from '../src/why';
-import { evaluateAlerts } from '../src/alerts';
 
 describe('changes: markers, impact, and what an alert points at', () => {
   let ctx: TestCtx;
@@ -235,7 +243,7 @@ describe('changes: markers, impact, and what an alert points at', () => {
       ttfb: 950,
       download: 97,
     });
-    let why = await explainRun(ctx.db, ids.checkout, agent, slow);
+    let why = await explainRun(ctx.db, ids.checkout, slow);
     assert.match(why, /Slower than this agent usually sees: ttfb 950 ms \(usually 300 ms\)/);
     assert.ok(!/dns|connect/.test(why.split('usually sees:')[1]), 'normal steps are not blamed');
     // a second agent that still succeeds: only this one fails
@@ -249,12 +257,15 @@ describe('changes: markers, impact, and what an alert points at', () => {
       [ids.checkout, org, a2],
     );
     const bad = await run('checkout', 0, 'failed', 5000, 'dial tcp: i/o timeout');
-    why = await explainRun(ctx.db, ids.checkout, agent, bad);
-    assert.match(why, /Only 1 of 2 agents fail \(local, all at site hq\)/);
+    why = await explainRun(ctx.db, ids.checkout, bad);
+    assert.match(
+      why,
+      /Only 1 of 2 agents fails \(local, at site hq\), while the other still succeeds/,
+    );
     assert.match(why, /timed out/);
     await ctx.db.query(`UPDATE runs SET status = 'failed' WHERE uid = 'job-9001'`);
     assert.match(
-      await explainRun(ctx.db, ids.checkout, agent, bad),
+      await explainRun(ctx.db, ids.checkout, bad),
       /Every agent that ran it recently is failing \(2 of 2\)/,
     );
   });
@@ -272,18 +283,17 @@ describe('changes: markers, impact, and what an alert points at', () => {
     await post('/changes', { title: 'deploy search v9', kind: 'deploy', tag: '' });
     const uid = await run('search', 0, 'failed', 3000, 'getaddrinfo ENOTFOUND search.example.com');
     const sent: { body: string }[] = [];
-    await evaluateAlerts(
-      ctx.db,
-      ctx.cfg,
-      { checkId: ids.search, checkSlug: 'search', agentId: agent, agentName: 'local', runUid: uid },
-      (async (_u: string, i: { body: string }) => {
-        sent.push(i);
-        return { ok: true, status: 200 };
-      }) as never,
-    );
+    const fetch = async (_u: string, i: { body: string }) => {
+      sent.push(i);
+      return { ok: true, status: 200 };
+    };
+    await lookAtRules({ db: ctx.db, cfg: ctx.cfg, fetch }, ids.search, agent);
     assert.equal(sent.length, 1);
     const msg = JSON.parse(sent[0].body).message ?? sent[0].body;
-    assert.match(msg, /Why: .*did not resolve/);
+    assert.match(
+      msg,
+      /^\[FIRING\] Search down: Search from local: failed\. Getaddrinfo ENOTFOUND search\.example\.com\. Look at DNS for the name/,
+    );
     assert.match(msg, /Recent changes: deploy "deploy search v9"/);
     const rp = (await ctx.app.inject({ method: 'GET', url: `/runs/${uid}`, headers: ADMIN })).body;
     // the run page explains the failure in one card, with the change made shortly before it

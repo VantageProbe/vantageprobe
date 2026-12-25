@@ -15,8 +15,6 @@ export interface RunDetailsData {
   why?: string;
   changes?: string;
   story?: FailureStory | null;
-  /** The network of this run on a line (see networkStrip). */
-  net?: Raw | '';
   /** A browser check that measures page quality (not turned off): a run without it says why. */
   expectQuality?: boolean;
 }
@@ -76,7 +74,7 @@ export function runDetails(d: RunDetailsData, canEdit: boolean): Raw {
   const kept = Object.keys(rest);
   const quality = qualityOf(body);
   return html`
-    ${d.net ?? ''}${
+    ${
       d.story
         ? failureCard(d.story, { error: r.error })
         : html`${runError(r.error, r.extra?.data?.failed_phase)}

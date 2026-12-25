@@ -1,9 +1,8 @@
-import type { Db } from './db';
-import type { Config } from './config';
-import type { Mailer } from './mailer';
-import { deliver, type ChannelKind } from './notify';
-import type { FetchLike } from './alerts';
-import { activeWindow } from './maintenance';
+import { recordChange, sendSoon, type Sender } from './alertoutbox';
+import { mapLimit } from './coalesce';
+import { asTeam, inTransaction, type Db } from './db';
+import { ACTIVE_NOW } from './maintenance';
+import { spanText } from './spantext';
 
 /**
  * SLOs on top of run results. The SLI is the share of runs that passed (maintenance runs are left
@@ -208,77 +207,91 @@ export const deleteSlo = async (db: Db, orgId: string, id: string): Promise<bool
   ((await db.query('DELETE FROM slos WHERE id = $1 AND org_id = $2', [id, orgId])).rowCount ?? 0) >
   0;
 
-/** After a run: re-evaluate the objectives that cover its check and notify when the burn level changes. */
-export async function evaluateSlos(
-  db: Db,
-  cfg: Config,
-  checkId: string,
-  fetchFn: FetchLike,
-  mail?: Mailer,
-): Promise<number> {
-  const slos = (
-    await db.query<
-      Slo & {
-        channel_kind: ChannelKind | null;
-        channel_url: string | null;
-        channel_sign: string | null;
-      }
-    >(
-      `SELECT s.*, s.objective::float8 AS objective, ch.kind AS channel_kind, ch.url AS channel_url, ch.sign_secret AS channel_sign
-     FROM slos s JOIN checks c ON c.id = $1 AND c.org_id = s.org_id LEFT JOIN alert_channels ch ON ch.id = s.channel_id AND ch.enabled
-     WHERE s.enabled AND (s.check_id IS NULL OR s.check_id = c.id) AND (s.group_name IS NULL OR s.group_name = c.group_name) AND (s.tag IS NULL OR s.tag = ANY(c.tags))`,
-      [checkId],
-    )
-  ).rows;
+/** Objectives looked at at the same time. */
+const AT_ONCE = 4;
+
+type Watched = Slo & {
+  was: SloStatus['level'];
+  /** Everything it covers is in planned maintenance. */
+  planned: boolean;
+};
+
+/** Looks at every objective, and has people told when its budget starts to burn too fast, faster, or no longer. Returns how many times. */
+export async function sloTick(s: Sender): Promise<number> {
+  const { rows } = await s.db.query<Watched>(
+    `SELECT s.*, s.objective::float8 AS objective, COALESCE(t.level, 'ok') AS was,
+            NOT EXISTS (SELECT 1 FROM checks c
+                         WHERE c.org_id = s.org_id AND c.enabled AND (s.check_id IS NULL OR c.id = s.check_id)
+                           AND (s.group_name IS NULL OR c.group_name = s.group_name) AND (s.tag IS NULL OR s.tag = ANY(c.tags))
+                           AND NOT EXISTS (SELECT 1 FROM maintenance_windows w
+                                            WHERE w.org_id = c.org_id AND (w.check_id IS NULL OR w.check_id = c.id) AND w.agent_id IS NULL AND ${ACTIVE_NOW})) AS planned
+       FROM slos s LEFT JOIN slo_state t ON t.slo_id = s.id WHERE s.enabled ORDER BY s.id`,
+  );
   let changed = 0;
-  for (const s of slos) {
-    const st = await sloStatus(db, s);
-    const prev =
-      (await db.query('SELECT level FROM slo_state WHERE slo_id = $1', [s.id])).rows[0]?.level ??
-      'ok';
-    if (st.level === prev) continue;
-    if (st.level !== 'ok' && (await activeWindow(db, checkId, null))) continue;
-    await db.query(
-      `INSERT INTO slo_state (slo_id, level) VALUES ($1,$2) ON CONFLICT (slo_id) DO UPDATE SET level = $2, since = now()`,
-      [s.id, st.level],
-    );
-    const recovered = st.level === 'ok';
-    const label = recovered ? 'RESOLVED' : st.level === 'fast' ? 'FIRING' : 'WARNING';
-    const burn =
-      st.level === 'fast'
-        ? `${st.burn.h1}x over the last hour`
-        : st.level === 'slow'
-          ? `${st.burn.h6}x over the last 6 hours`
-          : 'back under the threshold';
-    const message = `[${label}] SLO ${s.name}: error budget burning ${burn} (${st.budget_left_pct ?? '?'}% of the ${s.window_days}-day budget left, objective ${s.objective}%)${cfg.publicUrl ? ` ${cfg.publicUrl}/slos` : ''}`;
-    let delivered: boolean | null = null,
-      error: string | null = null;
-    if (s.channel_url && s.channel_kind) {
-      const r = await deliver(
-        db,
-        cfg,
-        fetchFn,
-        mail,
-        { kind: s.channel_kind, url: s.channel_url, sign_secret: s.channel_sign, org_id: s.org_id },
-        {
-          state: recovered ? 'ok' : 'firing',
-          rule: `SLO: ${s.name}`,
-          check: s.check_id ? '' : s.name,
-          agent: '',
-          message,
-          run: cfg.publicUrl ? `${cfg.publicUrl}/slos` : undefined,
-          dedup: `slo:${s.id}`,
-          severity: st.level === 'fast' ? 'critical' : 'warning',
-        },
-      );
-      delivered = r.delivered;
-      error = r.error;
+  await mapLimit(rows, AT_ONCE, async (slo) => {
+    try {
+      if (await asTeam(slo.org_id, () => watch(s, slo))) changed++;
+    } catch (e) {
+      console.error(`the objective ${slo.name} could not be looked at:`, (e as Error).message);
     }
-    await db.query(
-      `INSERT INTO alert_events (rule_name, check_slug, agent_name, state, message, delivered, delivery_error, org_id) VALUES ($1,$2,'',$3,$4,$5,$6,$7)`,
-      [`SLO: ${s.name}`, '', recovered ? 'ok' : 'firing', message, delivered, error, s.org_id],
-    );
-    changed++;
-  }
+  });
   return changed;
+}
+
+async function watch(s: Sender, slo: Watched): Promise<boolean> {
+  const { db, cfg } = s;
+  const st = await sloStatus(db, slo);
+  if (st.level === slo.was || (st.level !== 'ok' && slo.planned)) return false;
+  const lanes = await inTransaction(db, async (client) => {
+    await client.query(
+      `INSERT INTO slo_state (slo_id, level) VALUES ($1, 'ok') ON CONFLICT DO NOTHING`,
+      [slo.id],
+    );
+    const old = await client.query<{ level: string; since: Date }>(
+      'SELECT level, since FROM slo_state WHERE slo_id = $1 FOR UPDATE',
+      [slo.id],
+    );
+    // only from the level it was compared with: another server may have seen the change as well
+    if (old.rows[0].level !== slo.was) return null;
+    const over = st.level === 'ok';
+    const starts = slo.was === 'ok';
+    const now = await client.query<{ since: Date }>(
+      'UPDATE slo_state SET level = $2, since = CASE WHEN $3 THEN now() ELSE since END WHERE slo_id = $1 RETURNING since',
+      [slo.id, st.level, starts || over],
+    );
+    const { since } = (starts ? now : old).rows[0]; // when it left "ok"
+    const lasted = over ? spanText(Date.now() - since.getTime()) : '';
+    const link = cfg.publicUrl ? `${cfg.publicUrl}/slos` : '';
+    const [rate, period] =
+      st.level === 'fast' ? [st.burn.h1, 'the last hour'] : [st.burn.h6, 'the last 6 hours'];
+    const burn = over
+      ? `the error budget no longer burns too fast. It lasted ${lasted}.`
+      : `over ${period} the error budget burned ${rate} times as fast as it may.`;
+    const left = `${st.budget_left_pct ?? '?'}% of the ${slo.window_days}-day budget is left (objective ${slo.objective}%).`;
+    const label = over ? 'RESOLVED' : st.level === 'fast' ? 'FIRING' : 'WARNING';
+    return recordChange(client, {
+      org: slo.org_id,
+      alert: `slo:${slo.id}`,
+      since,
+      channel: slo.channel_id,
+      event: {
+        state: over ? 'ok' : 'firing',
+        rule: `SLO: ${slo.name}`,
+        check: slo.check_id ? '' : slo.name,
+        agent: '',
+        message: `[${label}] SLO ${slo.name}: ${burn} ${left}${link && ` ${link}`}`,
+        run: link || undefined,
+        dedup: `slo:${slo.id}`,
+        severity: st.level === 'fast' ? 'critical' : 'warning',
+        fields: {
+          condition: `the error budget of ${slo.objective}% over ${slo.window_days} days burns too fast`,
+          since: since.toISOString(),
+          lasted,
+          alert_link: link,
+        },
+      },
+    });
+  });
+  if (lanes) sendSoon(s, lanes);
+  return lanes !== null;
 }

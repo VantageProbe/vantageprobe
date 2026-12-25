@@ -23,6 +23,16 @@ const health = (o: Partial<AgentHealth> = {}): AgentHealth => ({
   isolation: null,
   ...o,
 });
+const contained = (
+  o: Partial<NonNullable<AgentHealth['isolation']>>,
+): NonNullable<AgentHealth['isolation']> => ({
+  root: false,
+  browser_sandbox: true,
+  sandbox_note: null,
+  test_isolation: null,
+  test_isolation_note: null,
+  ...o,
+});
 const warn = (o: Record<string, unknown> = {}) =>
   agentWarnings({
     health: health(),
@@ -48,7 +58,11 @@ describe('an agent in a container with its own network', () => {
 describe('how an agent is contained', () => {
   it('warns when Chromium runs without its sandbox, with the reason the agent gave', () => {
     const off = health({
-      isolation: { root: true, browser_sandbox: false, sandbox_note: 'the agent runs as root' },
+      isolation: contained({
+        root: true,
+        browser_sandbox: false,
+        sandbox_note: 'the agent runs as root',
+      }),
     });
     const w = warn({ health: off });
     assert.equal(w.length, 1);
@@ -56,7 +70,7 @@ describe('how an agent is contained', () => {
     assert.match(w[0].text, /the agent runs as root/);
     assert.deepEqual(
       warn({
-        health: health({ isolation: { root: false, browser_sandbox: true, sandbox_note: null } }),
+        health: health({ isolation: contained({}) }),
       }),
       [],
     );
@@ -66,10 +80,27 @@ describe('how an agent is contained', () => {
       'an older agent says nothing',
     );
     const nobrowser = health({
-      isolation: { root: false, browser_sandbox: false, sandbox_note: null },
+      isolation: contained({ browser_sandbox: false }),
     });
     nobrowser.tools.browser = false;
     assert.deepEqual(warn({ health: nobrowser }), [], 'no browser, nothing to contain');
+  });
+  it('warns when browser tests are not kept apart, with the reason the agent gave', () => {
+    const report = (test_isolation: boolean | undefined) =>
+      parseHealth({
+        tools: { browser: true },
+        isolation: {
+          root: false,
+          browser_sandbox: true,
+          test_isolation,
+          test_isolation_note: test_isolation ? undefined : 'the kernel has no Landlock',
+        },
+      });
+    const w = warn({ health: report(false) });
+    assert.equal(w[0]?.title, 'Browser tests are not kept apart');
+    assert.match(w[0].text, /the kernel has no Landlock/);
+    assert.deepEqual(warn({ health: report(true) }), []);
+    assert.deepEqual(warn({ health: report(undefined) }), [], 'an older agent says nothing');
   });
   it('keeps only the known fields, as booleans and a bounded note', () => {
     assert.deepEqual(
@@ -82,12 +113,20 @@ describe('how an agent is contained', () => {
           evil: 1,
         },
       })?.isolation,
-      { root: false, browser_sandbox: false, sandbox_note: 'a'.repeat(300) },
+      {
+        root: false,
+        browser_sandbox: false,
+        sandbox_note: 'a'.repeat(300),
+        test_isolation: null,
+        test_isolation_note: null,
+      },
     );
     assert.deepEqual(parseHealth({ isolation: { root: 'yes' } })?.isolation, {
       root: null,
       browser_sandbox: null,
       sandbox_note: null,
+      test_isolation: null,
+      test_isolation_note: null,
     });
     assert.equal(parseHealth({ isolation: [1] })?.isolation, null);
   });

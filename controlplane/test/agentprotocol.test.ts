@@ -68,6 +68,10 @@ describe('the agent protocol', () => {
       body: '{"features":{"x":1},"health":"str","echo":[1,2],"hostname":{"a":1}}',
     },
     { type: 'application/json', body: '{"steps":[{"step":null,"state":{}}],"frame":12}' },
+    {
+      type: 'application/json',
+      body: '{"wait":-1,"room":{"check":1e999,"browser":[]},"lost":[{},"check"],"held":[1e18,"1"],"recordings":[{}]}',
+    },
     { type: 'application/json', body: Buffer.from('not gzip at all'), encoding: 'gzip' },
     { type: 'application/json', body: zlib.gzipSync('{'), encoding: 'gzip' },
     { type: 'application/gzip', body: Buffer.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1, 2, 3]) },
@@ -76,6 +80,7 @@ describe('the agent protocol', () => {
   ];
   const POSTS = [
     '/api/v1/agent/heartbeat',
+    '/api/v1/agent/jobs/next',
     '/api/v1/agent/results',
     '/api/v1/agent/results/batch',
     '/api/v1/agent/results/1/artifacts',
@@ -126,16 +131,20 @@ describe('the agent protocol', () => {
       { authorization: `Bearer ${'a'.repeat(5000)}` },
     ];
     for (const headers of attempts) {
-      for (const url of ['/api/v1/agent/jobs/next', '/api/v1/agent/heartbeat']) {
+      for (const [method, url] of [
+        ['GET', '/api/v1/agent/jobs/next'],
+        ['POST', '/api/v1/agent/jobs/next'],
+        ['POST', '/api/v1/agent/heartbeat'],
+      ] as const) {
         const res = await send(
-          url.endsWith('next') ? 'GET' : 'POST',
+          method,
           url,
           { ...headers, 'content-type': 'application/json' },
-          '{}',
+          method === 'POST' ? '{}' : undefined,
         );
         assert.ok(
           res.statusCode === 401 || res.statusCode === 403,
-          `${url} with ${JSON.stringify(headers).slice(0, 40)} -> ${res.statusCode}`,
+          `${method} ${url} with ${JSON.stringify(headers).slice(0, 40)} -> ${res.statusCode}`,
         );
       }
     }
@@ -192,7 +201,7 @@ describe('the agent protocol', () => {
       'progress was stored for a job that is not the agent’s',
     );
 
-    // the agent it was given to can answer it, and only once
+    // the agent it was given to can answer it, and its first answer is the one that counts
     const ok = await send(
       'POST',
       '/api/v1/agent/results',
@@ -217,7 +226,11 @@ describe('the agent protocol', () => {
         error: 'second answer',
       }),
     );
-    assert.ok(again.statusCode >= 400, `a job was answered twice: ${again.statusCode}`);
+    assert.deepEqual([again.statusCode, again.json()], [200, ok.json()]);
+    assert.deepEqual(
+      (await q('SELECT status, error, duration_ms FROM runs WHERE job_id = $1', [jobId])).rows,
+      [{ status: 'passed', error: null, duration_ms: 12 }],
+    );
     assert.equal(
       (await q(`SELECT count(*)::int AS n FROM runs WHERE error = 'second answer'`)).rows[0].n,
       0,

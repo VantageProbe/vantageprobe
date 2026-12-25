@@ -9,6 +9,7 @@ import { asSystem, setScopeOrg, type Db } from './db';
 import { isJpeg, putFrame } from './framestore';
 import { RateLimiter } from './ratelimit';
 import { onCommit } from './testrepo';
+import type { Listener } from './listener';
 import type { JobWake } from './wake';
 import { cleanLiveSteps, storeLive } from './livestore';
 
@@ -23,7 +24,7 @@ import { cleanLiveSteps, storeLive } from './livestore';
  *    messages, without the base64 and the request per picture), and the steps of a live run.
  *
  * Every replica can serve any agent: a hint is sent with Postgres NOTIFY on the vantageprobe_agent channel, heard on each
- * replica's one listening connection (see wake.ts), and passed to the agents connected there.
+ * replica's one listening connection (see listener.ts), and passed to the agents connected there.
  *
  * HTTP stays the way everything works without the channel (an older agent, a proxy that refuses WebSocket), so nothing
  * depends on it being open.
@@ -66,9 +67,9 @@ export class ChannelHub {
 
   constructor(
     private readonly db: Db,
-    private readonly wake?: JobWake,
+    private readonly line?: Listener,
   ) {
-    wake?.listen(NOTIFY_CHANNEL, (p) => this.deliver(p));
+    line?.on(NOTIFY_CHANNEL, (p) => this.deliver(p));
   }
 
   get connected(): number {
@@ -86,7 +87,7 @@ export class ChannelHub {
     const payload = encode(target, hint);
     if (!payload) return;
     // without the listening connection nothing would hear the notification: deliver here, which is all there is then
-    if (!this.wake?.live) {
+    if (!this.line?.live) {
       this.deliver(payload);
       return;
     }
@@ -232,7 +233,7 @@ export function registerAgentChannel(
   deps: { db: Db; cfg: Config; wake?: JobWake },
 ): ChannelHub {
   const { db, cfg } = deps;
-  const hub = new ChannelHub(db, deps.wake);
+  const hub = new ChannelHub(db, deps.wake?.line);
   hubs.set(db, hub);
   const wss = new WebSocketServer({
     noServer: true,
@@ -356,11 +357,15 @@ export function registerAgentChannel(
   pinger.unref();
 
   app.server.on('upgrade', onUpgrade);
-  app.addHook('onClose', async () => {
+  app.addHook('preClose', async () => {
     clearInterval(pinger);
     stopCommits();
     app.server.off('upgrade', onUpgrade);
     for (const c of hub.all()) c.ws.close(1001, 'control plane shutting down');
+    // one that does not answer the goodbye is not waited for
+    setTimeout(() => {
+      for (const c of hub.all()) c.ws.terminate();
+    }, 1000).unref();
     wss.close();
     hubs.delete(db);
   });

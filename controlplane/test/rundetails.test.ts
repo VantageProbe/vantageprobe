@@ -57,7 +57,8 @@ describe('one place for a browser run', () => {
     // without a run it is whoever reported last
     const latest = (await get(`/checks/${checkId}`)).body;
     assertHas(latest, `#run-details[data-uid="${newer}"]`);
-    assertLacks(latest, '.txview[data-uid]', undefined, 'the view picks the latest itself');
+    assertHas(latest, `.txview[data-uid="${newer}"]`);
+    assertLacks(latest, 'a', 'Back to the latest run');
   });
 
   it('has no separate evidence page: the section is gone and nothing else is left over', async () => {
@@ -65,21 +66,6 @@ describe('one place for a browser run', () => {
     assertLacks(page, 'button[data-tab="evidence"]');
     assertLacks(page, 'section[data-panel="evidence"]');
     assertHas(page, '#transaction');
-  });
-
-  it('serves the details of any run of the check, for the view to swap in, and of no other', async () => {
-    const r = await get(`/checks/${checkId}/run-details?uid=${older}`);
-    assert.equal(r.statusCode, 200);
-    assert.match(String(r.headers['content-type']), /text\/html/);
-    assertText(r.body, 'Web vitals and page timing');
-    assert.equal(r.headers['cache-control'], 'no-store');
-    assert.equal((await get(`/checks/${checkId}/run-details?uid=job-424242`)).statusCode, 404);
-    assert.equal((await get(`/checks/${checkId}/run-details?uid=../../etc`)).statusCode, 404);
-    assert.equal(
-      (await get(`/checks/00000000-0000-4000-8000-000000000000/run-details?uid=${older}`))
-        .statusCode,
-      404,
-    );
   });
 
   it('shows what an action that sent you back here has to say', async () => {
@@ -113,7 +99,7 @@ describe('one place for a browser run', () => {
 
   it('shows what the test printed as its own section, open on a failed run, and keeps it out of the data listing', async () => {
     const ok = await runCheck(ctx, 'shop', { data: { log: 'cart has 2 items\n  ✓ checkout' } });
-    const passed = (await get(`/checks/${checkId}/run-details?uid=${ok}`)).body;
+    const passed = (await get(`/checks/${checkId}?run=${ok}`)).body;
     assertHas(passed, 'details[data-sec="output"] pre.testlog', 'cart has 2 items');
     assertLacks(passed, 'details[data-sec="output"][open]');
     assertLacks(passed, 'details[data-sec="data"] pre', 'cart has 2 items');
@@ -122,12 +108,9 @@ describe('one place for a browser run', () => {
       error: 'locator not found',
       data: { log: 'expected visible\n--- errors ---\nTimeoutError' },
     });
-    const failed = (await get(`/checks/${checkId}/run-details?uid=${bad}`)).body;
+    const failed = (await get(`/checks/${checkId}?run=${bad}`)).body;
     assertHas(failed, 'details[data-sec="output"][open] pre.testlog', 'TimeoutError');
     const none = await runCheck(ctx, 'shop', {});
-    assertLacks(
-      (await get(`/checks/${checkId}/run-details?uid=${none}`)).body,
-      'details[data-sec="output"]',
-    );
+    assertLacks((await get(`/checks/${checkId}?run=${none}`)).body, 'details[data-sec="output"]');
   });
 });

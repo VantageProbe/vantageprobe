@@ -2,7 +2,6 @@ import type { CheckRow } from './dbtypes';
 import type { User } from './auth';
 import { can } from './permissions';
 import {
-  ago,
   dot,
   fmtMs,
   html,
@@ -16,6 +15,8 @@ import {
   type Pt,
   type Input,
   tagChip,
+  timeAgo,
+  timeSince,
 } from './views';
 import type { AgentRow, EnvironmentRow } from './dbtypes';
 import {
@@ -71,7 +72,7 @@ export interface OverviewCell {
   site: string | null;
   status: string;
   duration_ms: number | null;
-  age: string;
+  ts: Date;
 }
 
 /** How many locations a check ran from, how many failed, and the first few that did (the overview of a large fleet). */
@@ -182,7 +183,7 @@ export function overviewPage(
                 })()}</td>`
               : agents.map((a) => {
                   const r = cell.get(`${c.id}|${a.name}`);
-                  return html`<td class="n">${r ? html`<a class="cell ${r.status === 'passed' ? 'ok' : 'bad'}" href="/runs/${r.uid}">${r.status === 'passed' ? fmtMs(r.duration_ms) : 'failed'}<small>${ago(r.age)}</small></a>` : html`<span class="cell none">–</span>`}</td>`;
+                  return html`<td class="n">${r ? html`<a class="cell ${r.status === 'passed' ? 'ok' : 'bad'}" href="/runs/${r.uid}">${r.status === 'passed' ? fmtMs(r.duration_ms) : 'failed'}<small>${timeAgo(r.ts)}</small></a>` : html`<span class="cell none">–</span>`}</td>`;
                 })
           }
         </tr>`,
@@ -323,8 +324,7 @@ export function checksPage(
   // How long a check has been failing, and where; for a status board that is the first thing to read.
   const failingLine = (b: BoardState | undefined) => {
     if (!b || !b.failing) return '';
-    const secs = b.since ? (Date.now() - new Date(b.since).getTime()) / 1000 : null;
-    const forHow = secs === null ? '' : ` for ${ago(secs).replace(' ago', '')}`;
+    const forHow = b.since ? html` for ${timeSince(b.since)}` : '';
     const where = b.where.length
       ? ` (${b.where.join(', ')}${b.failing > b.where.length ? ` and ${b.failing - b.where.length} more` : ''})`
       : '';
@@ -366,33 +366,26 @@ export function checksPage(
           : ''
       }
       <form method="get" class="inline" style="margin-left:auto">${type ? html`<input type="hidden" name="type" value="${type}">` : ''}<input type="text" name="q" value="${q}" placeholder="Search name or target" style="width:240px" aria-label="Search checks"></form></div>
-    <script>document.querySelectorAll('select[data-nav]').forEach(function(s){s.addEventListener('change',function(){location.href='/checks'+s.value})})</script>
     ${boardBar}
     ${o.ok ? html`<div class="note">${o.ok}</div>` : ''}${o.err ? html`<div class="err">${o.err}</div>` : ''}
     ${
       can(u, 'checks.edit') && shown.length
-        ? html`<form id="bulk" method="post" action="/checks/bulk" class="bulkbar" hidden>
-      <b class="mono"><span id="bulkn">0</span> selected</b>
-      <select name="do" aria-label="Action for the selected checks"><option value="pause">Pause</option><option value="resume">Resume</option><option value="run">Run now</option><option value="tag_add">Add tags…</option><option value="tag_remove">Remove tags…</option><option value="group">Set group…</option><option value="environment">Set environment…</option><option value="delete">Delete</option></select>
-      <input type="text" name="value" placeholder="tags, group or leave empty" aria-label="Value for the action" style="width:200px">
-      <select name="value" id="bulkenv" aria-label="Environment" hidden disabled><option value="">Default values</option>${(o.envs ?? []).map((e) => html`<option value="${e.id}">${e.name}</option>`)}</select>
-      <button class="pri">Apply</button></form>
-      <script>(function(){var f=document.getElementById('bulk'),n=document.getElementById('bulkn'),all=document.getElementById('bulkall'),act=f.elements['do'],txt=f.querySelector('input[name=value]'),env=document.getElementById('bulkenv');
-      function boxes(){return document.querySelectorAll('input[name=ids][form=bulk]')}
-      function upd(){var c=0;boxes().forEach(function(b){if(b.checked)c++});n.textContent=c;f.hidden=!c;if(all){all.checked=c&&c===boxes().length;all.indeterminate=c>0&&c<boxes().length}}
-      function mode(){var e=act.value==='environment';env.hidden=!e;env.disabled=!e;txt.hidden=e||act.value==='pause'||act.value==='resume'||act.value==='run'||act.value==='delete';txt.disabled=txt.hidden}
-      document.addEventListener('change',function(e){if(e.target.name==='ids')upd();if(e.target===all){boxes().forEach(function(b){b.checked=all.checked});upd()}if(e.target===act)mode()});
-      f.addEventListener('submit',function(e){if(act.value!=='delete'||f.dataset.ok)return;e.preventDefault();var k=n.textContent;window.vantageprobeConfirm({title:'Delete '+k+(k==='1'?' check?':' checks?'),message:'Their jobs stop and their history is deleted too.',ok:'Delete'},function(){f.dataset.ok='1';f.requestSubmit()})});mode();upd()})()</script>`
+        ? html`<form id="bulk" method="post" action="/checks/bulk" class="bulkbar" hidden autocomplete="off" data-bulk="check|checks" data-gone="Their jobs stop and their history is deleted too.">
+      <b class="mono"><span data-bulkcount>0</span> selected</b>
+      <select name="do" data-bulkdo aria-label="Action for the selected checks"><option value="pause">Pause</option><option value="resume">Resume</option><option value="run">Run now</option><option value="tag_add" data-needs="text">Add tags…</option><option value="tag_remove" data-needs="text">Remove tags…</option><option value="group" data-needs="text">Set group…</option><option value="environment" data-needs="environment">Set environment…</option><option value="delete">Delete</option></select>
+      <input type="text" name="value" data-need="text" placeholder="tags, group or leave empty" aria-label="Value for the action" style="width:200px" hidden disabled>
+      <select name="value" data-need="environment" aria-label="Environment" hidden disabled><option value="">Default values</option>${(o.envs ?? []).map((e) => html`<option value="${e.id}">${e.name}</option>`)}</select>
+      <button class="pri">Apply</button></form>`
         : ''
     }
     <div class="card flush">${
       listed.length
-        ? html`${can(u, 'checks.edit') ? html`<label class="selall"><input type="checkbox" id="bulkall" aria-label="Select all checks"> Select all</label>` : ''}<div class="list board-list" data-now="${new Date().toISOString()}">${visible.map(
+        ? html`${can(u, 'checks.edit') ? html`<label class="selall"><input type="checkbox" data-bulkall="bulk" autocomplete="off" aria-label="Select all checks"> Select all</label>` : ''}<div class="list board-list">${visible.map(
             (c) => {
               const h = hist[c.id] ?? [];
               const last = h[h.length - 1];
               const bs = stateOf(c.id);
-              return html`<div class="item" data-state="${bs}">
+              return html`<div class="item" data-key="${c.id}" data-state="${bs}">
         <div class="name">${can(u, 'checks.edit') ? html`<input type="checkbox" name="ids" value="${c.id}" form="bulk" aria-label="Select ${c.name}">` : ''}<span title="${sentenceCase(LABEL[bs])}" class="bdot">${dot(DOT[bs])}</span><div style="min-width:0"><b><a href="/checks/${c.id}">${c.name}</a><span class="chip">${typeLabel(c.type)}</span>${c.group_name ? html`<span class="chip">${c.group_name}</span>` : ''}${c.environment_name ? html`<span class="chip env">${c.environment_name}</span>` : ''}${Number(c.fallbacks) > 0 ? html`<a class="chip warn" href="/checks/${c.id}" title="The last run found ${c.fallbacks} target${Number(c.fallbacks) === 1 ? '' : 's'} through a fallback locator. The primary one needs fixing.">fallback locator</a>` : ''}${(c.tags ?? []).map((t: string) => tagChip(t))}${flakyChip(c)}${c.in_maintenance ? html`<span class="badge warn">Maintenance</span>` : ''}${c.enabled ? '' : html`<span class="badge muted">Paused</span>`}</b><small>${c.target}</small>${failingLine(board.get(c.id))}</div></div>
         <div>${o.hist24 ? ribbon24(o.hist24[c.id] ?? emptyDay()) : ribbon(h)}</div>
         ${nextCell(c)}

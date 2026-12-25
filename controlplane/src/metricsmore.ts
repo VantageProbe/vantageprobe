@@ -1,5 +1,6 @@
 import type { Db } from './db';
 import { OFFLINE_AFTER_FACTOR, REPORT_EVERY_SQL } from './endpoints';
+import { HOPS, JITTER, LOSS, PROXY_JITTER, PROXY_LATENCY, PROXY_LOSS } from './netnumbers';
 import { METRIC_BOUNDS_MS, cumulative } from './promhist';
 
 /**
@@ -21,6 +22,16 @@ const sec = (ms: unknown) => Number(ms) / 1000;
 const num = (v: unknown): number | null =>
   v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
 
+/** What a run measured of the network, by the name each number has in the queries below. */
+const NETWORK = Object.entries({
+  loss: LOSS,
+  jitter: JITTER,
+  hops: HOPS,
+  proxy_loss: PROXY_LOSS,
+  proxy_latency: PROXY_LATENCY,
+  proxy_jitter: PROXY_JITTER,
+});
+
 export async function moreMetrics(db: Db, o: string | null, out: Out): Promise<void> {
   const [hist, latest, checks, agents, rum, devices, apps, devTests] = await Promise.all([
     db.query(
@@ -30,16 +41,17 @@ export async function moreMetrics(db: Db, o: string | null, out: Out): Promise<v
         WHERE ($1::uuid IS NULL OR h.org_id = $1) ORDER BY 1, 2, 5, 7`,
       [o],
     ),
-    // The latest run's network and page measures. run_latest points at the run; its (uid, ts) is the runs table's key.
+    // The latest run's network and page measures. run_latest points at the run; its (uid, ts) is the runs table's key. While the network path of
+    // that run is still to come, the run before it says how the network is.
     db.query(
       `SELECT og.slug AS team, c.slug AS check, c.type, COALESCE(c.group_name, '') AS grp, a.name AS agent, COALESCE(a.site, '') AS site,
-              r.dest_loss_pct,
-              CASE WHEN jsonb_typeof(r.extra #> '{data,jitter_ms}') = 'number' THEN (r.extra #>> '{data,jitter_ms}')::float8 END AS jitter_ms,
-              CASE WHEN jsonb_typeof(r.extra #> '{data,hop_count}') = 'number' THEN (r.extra #>> '{data,hop_count}')::float8 END AS hops,
-              CASE WHEN r.extra #> '{data,proxy,used}' = 'true'::jsonb THEN r.extra #> '{data,proxy}' END AS proxy,
+              ${NETWORK.map(([name, sql]) => `COALESCE(${sql}, before.${name}) AS ${name}`).join(', ')},
               v.lcp, v.fcp, v.ttfb, v.inp, v.cls
          FROM run_latest l JOIN runs r ON r.uid = l.uid AND r.ts = l.ts
          JOIN checks c ON c.id = l.check_id JOIN agents a ON a.id = l.agent_uuid AND a.enabled JOIN orgs og ON og.id = l.org_id
+         LEFT JOIN LATERAL (SELECT ${NETWORK.map(([name, sql]) => `${sql} AS ${name}`).join(', ')} FROM runs r
+                             WHERE l.path_pending AND r.check_id = l.check_id AND r.agent_uuid = l.agent_uuid AND r.ts < l.ts AND r.ts > l.ts - interval '1 day'
+                               AND r.path_pending IS NOT TRUE AND NOT r.manual ORDER BY r.ts DESC LIMIT 1) before ON true
          LEFT JOIN LATERAL (SELECT max(p.lcp_ms) AS lcp, max(p.fcp_ms) AS fcp, max(p.ttfb_ms) AS ttfb, max(p.inp_ms) AS inp, max(p.cls)::float8 AS cls
                               FROM page_perf p WHERE p.run_uid = l.uid) v ON c.type = 'browser'
         WHERE c.enabled AND ($1::uuid IS NULL OR l.org_id = $1) ORDER BY 1, 2, 5`,
@@ -170,13 +182,13 @@ export async function moreMetrics(db: Db, o: string | null, out: Out): Promise<v
     'vantageprobe_check_packet_loss_ratio',
     'Packet loss to the destination in the latest run, 0 to 1.',
     L,
-    (r) => (num(r.dest_loss_pct) === null ? null : Number(r.dest_loss_pct) / 100),
+    (r) => (num(r.loss) === null ? null : Number(r.loss) / 100),
   );
   gauge(
     'vantageprobe_check_path_jitter_seconds',
     'Jitter on the network path in the latest run.',
     L,
-    (r) => (num(r.jitter_ms) === null ? null : sec(r.jitter_ms)),
+    (r) => (num(r.jitter) === null ? null : sec(r.jitter)),
   );
   gauge('vantageprobe_check_path_hops', 'Hops to the destination in the latest run.', L, (r) =>
     num(r.hops),
@@ -185,19 +197,19 @@ export async function moreMetrics(db: Db, o: string | null, out: Out): Promise<v
     'vantageprobe_check_proxy_loss_ratio',
     'Packet loss to the proxy in the latest run, 0 to 1.',
     L,
-    (r) => (num(r.proxy?.loss_pct) === null ? null : Number(r.proxy.loss_pct) / 100),
+    (r) => (num(r.proxy_loss) === null ? null : Number(r.proxy_loss) / 100),
   );
   gauge(
     'vantageprobe_check_proxy_latency_seconds',
     'Latency to the proxy in the latest run.',
     L,
-    (r) => (num(r.proxy?.avg_ms) === null ? null : sec(r.proxy.avg_ms)),
+    (r) => (num(r.proxy_latency) === null ? null : sec(r.proxy_latency)),
   );
   gauge(
     'vantageprobe_check_proxy_jitter_seconds',
     'Jitter to the proxy in the latest run.',
     L,
-    (r) => (num(r.proxy?.jitter_ms) === null ? null : sec(r.proxy.jitter_ms)),
+    (r) => (num(r.proxy_jitter) === null ? null : sec(r.proxy_jitter)),
   );
   const vital = (key: 'lcp' | 'fcp' | 'ttfb' | 'inp', name: string, what: string) =>
     gauge(name, `${what} of the slowest page in the latest run of a browser check.`, L, (r) =>

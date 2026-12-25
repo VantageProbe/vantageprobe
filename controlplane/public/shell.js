@@ -69,63 +69,49 @@
   /* ---- forms: pair every label with its control (click a label to focus the field, and screen readers get names) ---- */
   var fid = 0,
     CTRL = /^(INPUT|SELECT|TEXTAREA)$/;
-  d.querySelectorAll('label:not([for])').forEach(function (l) {
-    if (l.querySelector('input,select,textarea')) return;
-    var t = l.nextElementSibling,
-      hops = 0;
-    while (t && hops < 3 && !(CTRL.test(t.tagName) && t.type !== 'hidden')) {
-      if (t.tagName === 'LABEL') {
-        t = null;
-        break;
+  function nameFields() {
+    d.querySelectorAll('label:not([for])').forEach(function (l) {
+      if (l.querySelector('input,select,textarea')) return;
+      var t = l.nextElementSibling,
+        hops = 0;
+      while (t && hops < 3 && !(CTRL.test(t.tagName) && t.type !== 'hidden')) {
+        if (t.tagName === 'LABEL') {
+          t = null;
+          break;
+        }
+        t = t.nextElementSibling;
+        hops++;
       }
-      t = t.nextElementSibling;
-      hops++;
-    }
-    if (!t || !CTRL.test(t.tagName)) return;
-    if (!t.id) t.id = 'fld-' + ++fid;
-    l.setAttribute('for', t.id);
-  });
-  d.querySelectorAll(
-    'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]),select,textarea',
-  ).forEach(function (c) {
-    if (
-      (c.id && d.querySelector('label[for="' + c.id + '"]')) ||
-      c.closest('label') ||
-      c.getAttribute('aria-label') ||
-      c.getAttribute('aria-labelledby')
-    )
-      return;
-    var name =
-      c.getAttribute('placeholder') ||
-      c.getAttribute('title') ||
-      (c.name ? c.name.replace(/^cfg_/, '').replace(/[_-]+/g, ' ') : '');
-    if (name) c.setAttribute('aria-label', name.charAt(0).toUpperCase() + name.slice(1));
-  });
-
-  /* ---- local times ---- (also run on what a page swaps in later, such as the run picked in place) */
-  function localTimes(scope) {
-    (scope || d).querySelectorAll('time[datetime]').forEach(function (t) {
-      try {
-        var x = new Date(t.getAttribute('datetime'));
-        // the style the charts use: month name, 24-hour clock, and the year only when it is not this one
-        var opts = {
-          month: 'short',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hourCycle: 'h23',
-        };
-        if (x.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
-        t.textContent = x.toLocaleString(undefined, opts);
-        t.title = t.getAttribute('datetime');
-      } catch (e) {
-        /* keep server text */
-      }
+      if (!t || !CTRL.test(t.tagName)) return;
+      if (!t.id) t.id = 'fld-' + ++fid;
+      l.setAttribute('for', t.id);
+    });
+    d.querySelectorAll(
+      'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]),select,textarea',
+    ).forEach(function (c) {
+      if (
+        (c.id && d.querySelector('label[for="' + c.id + '"]')) ||
+        c.closest('label') ||
+        c.getAttribute('aria-label') ||
+        c.getAttribute('aria-labelledby')
+      )
+        return;
+      var name =
+        c.getAttribute('placeholder') ||
+        c.getAttribute('title') ||
+        (c.name ? c.name.replace(/^cfg_/, '').replace(/[_-]+/g, ' ') : '');
+      if (name) c.setAttribute('aria-label', name.charAt(0).toUpperCase() + name.slice(1));
     });
   }
-  localTimes(d);
-  window.VantageProbeTimes = { local: localTimes };
+  nameFields();
+  d.addEventListener('pulse:updated', nameFields); // the ones that came with a newer page
+
+  /* ---- filters above a list: each choice is an address ---- */
+  d.addEventListener('change', function (e) {
+    if (!e.target.matches('select[data-nav]')) return;
+    npStart();
+    location.href = location.pathname + e.target.value;
+  });
 
   /* ---- theme: auto, light or dark ---- */
   function applyTheme(pref) {
@@ -184,29 +170,25 @@
   });
 
   /* ---- popovers (<details class="pop">): one at a time, close on outside click and Escape ---- */
-  var pops = d.querySelectorAll('details.pop');
-  pops.forEach(function (p) {
-    p.addEventListener('toggle', function () {
-      if (p.open)
-        pops.forEach(function (o) {
-          if (o !== p) o.open = false;
-        });
+  // closes the open ones, except the one that holds `spared`
+  function closePops(spared) {
+    d.querySelectorAll('details.pop[open]').forEach(function (p) {
+      if (!spared || !p.contains(spared)) p.open = false;
     });
-  });
-  d.addEventListener('pointerdown', function (e) {
-    pops.forEach(function (p) {
-      if (p.open && !p.contains(e.target)) p.open = false;
-    });
-  });
-  d.querySelectorAll('details.pop .menu a, details.pop .menu button[type=button]').forEach(
-    function (el) {
-      el.addEventListener('click', function () {
-        pops.forEach(function (p) {
-          p.open = false;
-        });
-      });
+  }
+  d.addEventListener(
+    'toggle',
+    function (e) {
+      if (e.target.matches('details.pop[open]')) closePops(e.target);
     },
+    true,
   );
+  d.addEventListener('pointerdown', function (e) {
+    closePops(e.target);
+  });
+  d.addEventListener('click', function (e) {
+    if (e.target.closest('details.pop .menu a, details.pop .menu button[type=button]')) closePops();
+  });
 
   /* ---- top bar gets a hairline once the page scrolls ---- */
   var bar = $('topbar');
@@ -864,9 +846,7 @@
         close();
         return;
       }
-      pops.forEach(function (p) {
-        p.open = false;
-      });
+      closePops();
       drawer(false);
       return;
     }
@@ -953,30 +933,41 @@
     });
     return b;
   }
-  Array.prototype.forEach.call(d.querySelectorAll('pre[data-copy]'), function (pre) {
-    var w = d.createElement('div');
-    w.className = 'copywrap' + (pre.classList.contains('code') ? ' above' : '');
-    pre.parentNode.insertBefore(w, pre);
-    w.appendChild(pre);
-    w.appendChild(
-      copyButton(
+  function addCopyButtons() {
+    d.querySelectorAll('pre[data-copy]').forEach(function (pre) {
+      if (pre.parentNode.classList.contains('copywrap')) return;
+      var w = d.createElement('div');
+      w.className = 'copywrap' + (pre.classList.contains('code') ? ' above' : '');
+      pre.parentNode.insertBefore(w, pre);
+      w.appendChild(pre);
+      w.appendChild(
+        copyButton(
+          function () {
+            return pre.textContent.replace(/\s+$/, '');
+          },
+          pre.getAttribute('data-copy') || 'to clipboard',
+        ),
+      );
+    });
+    d.querySelectorAll('.copybtn.inl').forEach(function (b) {
+      var of = b.previousElementSibling;
+      if (!of || !of.hasAttribute('data-copy-inline')) b.remove(); // what it copied is not there any more
+    });
+    d.querySelectorAll('[data-copy-inline]').forEach(function (el) {
+      var next = el.nextElementSibling;
+      if (next && next.matches('.copybtn.inl')) return;
+      var b = copyButton(
         function () {
-          return pre.textContent.replace(/\s+$/, '');
+          return el.textContent.trim();
         },
-        pre.getAttribute('data-copy') || 'to clipboard',
-      ),
-    );
-  });
-  Array.prototype.forEach.call(d.querySelectorAll('[data-copy-inline]'), function (el) {
-    var b = copyButton(
-      function () {
-        return el.textContent.trim();
-      },
-      el.getAttribute('data-copy-inline') || 'to clipboard',
-    );
-    b.classList.add('inl');
-    el.parentNode.insertBefore(b, el.nextSibling);
-  });
+        el.getAttribute('data-copy-inline') || 'to clipboard',
+      );
+      b.classList.add('inl');
+      el.parentNode.insertBefore(b, el.nextSibling);
+    });
+  }
+  addCopyButtons();
+  d.addEventListener('pulse:updated', addCopyButtons);
 })();
 
 /* API run timeline: clicking a stretch opens its step's card and scrolls to it, without changing the address. */

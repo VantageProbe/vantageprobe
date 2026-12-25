@@ -207,7 +207,7 @@ export function registerRunRoutes(k: UiKit): void {
     const [why, usual] =
       run.check_id && run.agent_uuid
         ? await Promise.all([
-            explainRun(db, run.check_id, run.agent_uuid, run.uid).catch(() => ''),
+            explainRun(db, run.check_id, run.uid).catch(() => ''),
             usualSteps(db, run.check_id, run.agent_uuid).catch(() => new Map<string, number>()),
           ])
         : ['', new Map<string, number>()];

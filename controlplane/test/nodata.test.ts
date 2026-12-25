@@ -1,8 +1,9 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { addCheckVia, fakeDns, makeApp, runCheck, type TestCtx } from './helpers';
+import { addCheckVia, makeApp, runCheck, type TestCtx } from './helpers';
 import { silentTick } from '../src/agentsilence';
-import { RULE_KINDS } from '../src/alerts';
+import { RULE_KINDS } from '../src/alertrules';
+import { settled } from '../src/background';
 
 // "Nothing is running" is its own condition. A rule for failures must not fire on it, a "no data" rule must, and it clears when an agent reports again.
 describe('the no data alert rule', () => {
@@ -48,7 +49,8 @@ describe('the no data alert rule', () => {
 
   it('fires for silence, not the failure rule, and resolves when an agent reports again', async () => {
     await ctx.db.query(`UPDATE agents SET last_seen = now() - interval '1 hour' WHERE NOT system`);
-    assert.equal(await silentTick({ db: ctx.db, cfg: ctx.cfg, dns: fakeDns, fetch: hook }), 1);
+    assert.equal(await silentTick({ db: ctx.db, cfg: ctx.cfg, fetch: hook }), 1);
+    await settled();
     assert.deepEqual(await state('silent'), ['firing']);
     assert.ok(!(await state('down')).includes('firing'), 'silence is not a failure');
     const sent = bodies.length;

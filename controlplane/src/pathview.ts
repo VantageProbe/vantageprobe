@@ -28,23 +28,6 @@ export function pathBlock(
     <div class="pr" data-spec="${JSON.stringify(spec)}" aria-label="Network path, hop by hop"></div>`;
 }
 
-/** A run's network on one line: the figures worth a glance, one sentence about what they mean, and the way to the whole path. */
-export function pathStrip(
-  hops: HopRow[],
-  agent: string,
-  target: string,
-  multipath?: MultiPath,
-  mtu?: PathMtu,
-  passed?: boolean,
-): Raw {
-  const facts = pathFacts(hops, multipath, mtu);
-  const note = hopSpec(hops, agent, target, multipath, mtu, null, passed).note;
-  return html`<div class="card tight netstrip"><b class="netstrip-h">Network</b>
-    <div class="pr-sum">${facts.map((f) => html`<span class="${f.tone ?? ''}"><b>${f.value}</b> ${f.label}</span>`)}</div>
-    ${note ? html`<span class="netstrip-note">${note}</span>` : ''}
-    <a class="netstrip-go" href="#network">See the path</a></div>`;
-}
-
 /** The redirect chain of a web request, or nothing when there were none. */
 export function redirectBlock(
   redirects: { hops?: RedirectHop[] } | undefined,

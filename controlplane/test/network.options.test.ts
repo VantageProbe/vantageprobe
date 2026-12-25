@@ -86,13 +86,13 @@ describe('proxy and certificate options on checks', () => {
     const r = await create({ cfg_proxy: 'http://svc:{{secret.NOPE}}@proxy.corp:3128' });
     assert.equal(r.statusCode, 400);
     assert.match(r.body, /Unknown secret: NOPE/);
-    const { resolveForJob } = await import('../src/secrets');
+    const { resolveJob } = await import('../src/variables');
     const row = (
       await ctx.db.query(
-        `SELECT id, org_id, target, config FROM checks WHERE config->>'proxy' LIKE '%secret.PROXY_PASSWORD%'`,
+        `SELECT id, org_id, type, target, config FROM checks WHERE config->>'proxy' LIKE '%secret.PROXY_PASSWORD%'`,
       )
     ).rows[0];
-    const job = await resolveForJob(ctx.db, ctx.cfg, row.org_id, row);
+    const job = await resolveJob(ctx.db, ctx.cfg, row.org_id, row);
     assert.equal((job.config as { proxy: string }).proxy, 'http://svc:pw@proxy.corp:3128');
   });
   it('shows the options in the edit form', async () => {

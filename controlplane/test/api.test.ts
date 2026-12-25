@@ -226,7 +226,7 @@ describe('agent API and scheduler', () => {
       headers: auth,
       payload: { job_id: job.job_id, status: 'passed', started_at: new Date().toISOString() },
     });
-    assert.equal(dup.statusCode, 409);
+    assert.deepEqual([dup.statusCode, dup.json()], [200, { ok: true, uid: run.uid }], dup.body);
     const bad = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/agent/results',

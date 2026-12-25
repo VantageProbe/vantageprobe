@@ -43,35 +43,71 @@ export function histMeasures(
   return out;
 }
 
-/** Adds one run to the counters, in the caller's transaction. */
+export interface HistRun {
+  checkId: string;
+  agentId: string;
+  orgId: string;
+  type: string;
+  status: string;
+  durationMs: number | null | undefined;
+  steps?: Record<string, unknown>;
+}
+
+/**
+ * Adds runs to the counters, in the caller's transaction. Runs of the same check and agent are added up first, so a counter is written
+ * once however many of them there are, and the counters are written in one order everywhere, so two batches cannot wait for each other.
+ */
 export async function recordHist(
   client: Pick<PoolClient, 'query'>,
-  run: {
-    checkId: string;
-    agentId: string;
-    orgId: string;
-    type: string;
-    status: string;
-    durationMs: number | null | undefined;
-    steps?: Record<string, unknown>;
-  },
+  runs: HistRun[],
 ): Promise<void> {
-  const ms = histMeasures(run.type, run.durationMs, run.steps);
-  if (!ms.length) return;
-  const failed = run.status === 'passed' ? 0 : 1;
+  const sums = new Map<
+    string,
+    {
+      check_id: string;
+      agent_uuid: string;
+      org_id: string;
+      measure: string;
+      buckets: number[];
+      n: number;
+      sum_ms: number;
+      failed: number;
+    }
+  >();
+  for (const run of runs)
+    for (const m of histMeasures(run.type, run.durationMs, run.steps)) {
+      const key = `${run.checkId} ${run.agentId} ${m.measure}`;
+      const failed = m.measure === 'total' && run.status !== 'passed' ? 1 : 0;
+      const at = sums.get(key);
+      if (!at)
+        sums.set(key, {
+          check_id: run.checkId,
+          agent_uuid: run.agentId,
+          org_id: run.orgId,
+          measure: m.measure,
+          buckets: bucketsFor(m.ms),
+          n: 1,
+          sum_ms: m.ms,
+          failed,
+        });
+      else {
+        bucketsFor(m.ms).forEach((b, i) => {
+          at.buckets[i] += b;
+        });
+        at.n++;
+        at.sum_ms += m.ms;
+        at.failed += failed;
+      }
+    }
+  if (!sums.size) return;
   await client.query(
     `INSERT INTO metric_hist AS h (check_id, agent_uuid, org_id, measure, buckets, n, sum_ms, failed)
-       SELECT $1, $2, $3, m.measure, m.buckets, 1, m.ms, CASE WHEN m.measure = 'total' THEN $4::bigint ELSE 0 END
-         FROM jsonb_to_recordset($5::jsonb) AS m(measure text, ms float8, buckets bigint[])
+       SELECT m.check_id, m.agent_uuid, m.org_id, m.measure, m.buckets, m.n, m.sum_ms, m.failed
+         FROM jsonb_to_recordset($1::jsonb) AS m(check_id uuid, agent_uuid uuid, org_id uuid, measure text, buckets bigint[], n bigint, sum_ms float8, failed bigint)
+        ORDER BY m.check_id, m.agent_uuid, m.measure
      ON CONFLICT (check_id, agent_uuid, measure) DO UPDATE SET
        buckets = ARRAY(SELECT a + b FROM unnest(h.buckets, EXCLUDED.buckets) AS t(a, b)),
-       n = h.n + 1, sum_ms = h.sum_ms + EXCLUDED.sum_ms, failed = h.failed + EXCLUDED.failed`,
-    [
-      run.checkId,
-      run.agentId,
-      run.orgId,
-      failed,
-      JSON.stringify(ms.map((m) => ({ measure: m.measure, ms: m.ms, buckets: bucketsFor(m.ms) }))),
-    ],
+       n = h.n + EXCLUDED.n, sum_ms = h.sum_ms + EXCLUDED.sum_ms, failed = h.failed + EXCLUDED.failed`,
+    [JSON.stringify([...sums.values()])],
   );
 }

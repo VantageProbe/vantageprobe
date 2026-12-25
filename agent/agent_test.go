@@ -26,7 +26,6 @@ type fakeControlPlane struct {
 	jobs      []Job
 	results   []Result
 	artifacts map[int64][]byte
-	failPosts bool
 	srv       *httptest.Server
 }
 
@@ -55,16 +54,10 @@ func newFakeCP(t *testing.T, jobs ...Job) *fakeControlPlane {
 		f.jobs = f.jobs[1:]
 		json.NewEncoder(w).Encode(j)
 	}))
-	mux.HandleFunc("/api/v1/agent/results", auth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/agent/results/batch", auth(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if f.failPosts {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		var res Result
-		json.NewDecoder(r.Body).Decode(&res)
-		f.results = append(f.results, res)
+		f.results = append(f.results, takeResults(w, r)...)
 	}))
 	mux.HandleFunc("/api/v1/agent/results/", auth(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -77,9 +70,28 @@ func newFakeCP(t *testing.T, jobs ...Job) *fakeControlPlane {
 		}
 		f.artifacts[id] = b
 	}))
+	mux.HandleFunc("/", unknownRoute)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// unknownRoute answers as the control plane does for an address it does not have. (What http.NotFound says is what a proxy could say)
+func unknownRoute(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotFound)
+	json.NewEncoder(w).Encode(map[string]any{"message": "Route " + r.Method + ":" + r.URL.Path + " not found", "error": noSuchRoute, "statusCode": 404})
+}
+
+// takeResults reads the results in a request, and answers that they are taken.
+func takeResults(w http.ResponseWriter, r *http.Request) []Result {
+	var in struct{ Results []Result }
+	json.NewDecoder(r.Body).Decode(&in)
+	out := make([]verdict, len(in.Results))
+	for i := range out {
+		out[i].Status = "ok"
+	}
+	json.NewEncoder(w).Encode(map[string]any{"results": out})
+	return in.Results
 }
 
 func (f *fakeControlPlane) waitResults(t *testing.T, n int) []Result {
@@ -100,12 +112,15 @@ func (f *fakeControlPlane) waitResults(t *testing.T, n int) []Result {
 }
 
 func newTestAgent(t *testing.T, cpURL string) *Agent {
-	return &Agent{
+	a := &Agent{
 		controlURL: cpURL, token: "test-token", hostname: "test-host",
 		testsDir: t.TempDir(), spoolDir: t.TempDir(),
 		api: &http.Client{Timeout: 5 * time.Second}, poll: &http.Client{Timeout: 5 * time.Second},
-		browserSem: make(chan struct{}, 1), otherSem: make(chan struct{}, 5),
+		browserSem: make(chan struct{}, 1), otherSem: make(chan struct{}, 5), manualSem: make(chan struct{}, 2),
+		work: newWork(), archives: make(chan struct{}, 1),
 	}
+	a.out = newOutbox(a.spoolDir, a.work)
+	return a
 }
 
 func TestHTTPTCPDNSChecks(t *testing.T) {
@@ -150,36 +165,6 @@ func TestHTTPTCPDNSChecks(t *testing.T) {
 	}
 	if byID[2].Error == "" || byID[3].Error == "" || byID[7].Error == "" {
 		t.Errorf("failures should carry an error message")
-	}
-}
-
-func TestSpoolAndDrain(t *testing.T) {
-	cp := newFakeCP(t)
-	cp.failPosts = true
-	a := newTestAgent(t, cp.srv.URL)
-	ctx := context.Background()
-
-	art := filepath.Join(t.TempDir(), "a.tar.gz")
-	os.WriteFile(art, []byte("fake-artifact"), 0o644)
-	a.deliver(ctx, Result{JobID: 42, Status: "failed", HasArtifacts: true}, art)
-
-	files, _ := filepath.Glob(filepath.Join(a.spoolDir, "*"))
-	if len(files) != 2 {
-		t.Fatalf("expected json + tar.gz in spool, got %v", files)
-	}
-	cp.mu.Lock()
-	cp.failPosts = false
-	cp.mu.Unlock()
-	a.drainSpool(ctx)
-
-	if res := cp.waitResults(t, 1); res[0].JobID != 42 {
-		t.Fatalf("wrong result: %+v", res)
-	}
-	if string(cp.artifacts[42]) != "fake-artifact" {
-		t.Fatalf("artifact not uploaded: %q", cp.artifacts[42])
-	}
-	if left, _ := filepath.Glob(filepath.Join(a.spoolDir, "*")); len(left) != 0 {
-		t.Fatalf("spool not cleaned: %v", left)
 	}
 }
 
@@ -532,7 +517,8 @@ func TestShutdownDuringPollRunsNothing(t *testing.T) {
 	var posted atomic.Int32
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/jobs/next") {
-			<-r.Context().Done() // a long poll with no job
+			io.Copy(io.Discard, r.Body) // (only then does a server notice that the other side hung up)
+			<-r.Context().Done()        // a long poll with no job
 			return
 		}
 		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/results") {
@@ -543,7 +529,6 @@ func TestShutdownDuringPollRunsNothing(t *testing.T) {
 	defer cp.Close()
 	a := newTestAgent(t, cp.URL)
 	a.syncKick = make(chan chan struct{})
-	a.batchIn = make(chan pendingResult)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
@@ -573,7 +558,9 @@ func TestInterruptedCheckIsNotReported(t *testing.T) {
 	}))
 	defer slow.Close()
 	go func() { time.Sleep(200 * time.Millisecond); cancel() }()
-	a.execute(ctx, Job{JobID: 7, Check: Check{Slug: "slow", Type: "http", Target: slow.URL, TimeoutSeconds: 30}})
+	if res, _, report := a.perform(ctx, Job{JobID: 7, Check: Check{Slug: "slow", Type: "http", Target: slow.URL, TimeoutSeconds: 30}}); report {
+		t.Fatalf("an interrupted check is not a result: %+v", res)
+	}
 	if files, _ := filepath.Glob(filepath.Join(a.spoolDir, "*.json")); len(files) != 0 {
 		t.Fatalf("an interrupted check was spooled as a result: %v", files)
 	}
@@ -618,60 +605,6 @@ func TestTestsSyncDefaultsToControlPlane(t *testing.T) {
 		if got := testsSyncMode(in); got != want {
 			t.Errorf("testsSyncMode(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestKeptEvidenceIsUploadedLater(t *testing.T) {
-	cp := newFakeCP(t)
-	a := newTestAgent(t, cp.srv.URL)
-	art := filepath.Join(t.TempDir(), "a.tar.gz")
-	os.WriteFile(art, []byte("late-evidence"), 0o644)
-	a.keepEvidence(77, art)
-	if _, err := os.Stat(art); err == nil {
-		t.Fatal("the archive should have moved into the spool")
-	}
-	if kept, _ := filepath.Glob(filepath.Join(a.spoolDir, "77-*.evidence")); len(kept) != 1 {
-		t.Fatalf("expected one kept archive, got %v", kept)
-	}
-	a.drainEvidence(context.Background())
-	cp.mu.Lock()
-	got := string(cp.artifacts[77])
-	cp.mu.Unlock()
-	if got != "late-evidence" {
-		t.Fatalf("evidence not uploaded: %q", got)
-	}
-	if left, _ := filepath.Glob(filepath.Join(a.spoolDir, "*")); len(left) != 0 {
-		t.Fatalf("spool not cleaned: %v", left)
-	}
-}
-
-func TestKeptEvidenceIsCappedOldestFirst(t *testing.T) {
-	dir := t.TempDir()
-	mk := func(name string, size int, age time.Duration) string {
-		p := filepath.Join(dir, name)
-		os.WriteFile(p, make([]byte, size), 0o600)
-		old := time.Now().Add(-age)
-		os.Chtimes(p, old, old)
-		return p
-	}
-	oldest := mk("1-1.evidence", 400, 3*time.Hour)
-	newer := mk("2-2.evidence", 400, time.Hour)
-	incoming := mk("3.tar.gz", 400, 0)
-	if !makeRoomForEvidence(dir, incoming, 1000) {
-		t.Fatal("400 bytes should fit once the oldest is gone")
-	}
-	if _, err := os.Stat(oldest); err == nil {
-		t.Error("the oldest archive should have been evicted")
-	}
-	if _, err := os.Stat(newer); err != nil {
-		t.Error("the newer archive should stay")
-	}
-	huge := mk("4.tar.gz", 2000, 0)
-	if makeRoomForEvidence(dir, huge, 1000) {
-		t.Error("an archive over the cap can never be kept")
-	}
-	if _, err := os.Stat(huge); err == nil {
-		t.Error("and it should not be left behind")
 	}
 }
 

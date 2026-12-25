@@ -7,7 +7,7 @@ import * as tar from 'tar';
 import { ADMIN, enc, form, leaseUntil, makeApp, type TestCtx } from './helpers';
 import { encodePng, type Raster } from '../src/png';
 import { pendingTick } from '../src/pendingeval';
-import { fakeDns } from './helpers';
+import { settled } from '../src/background';
 
 const AGENT = { authorization: 'Bearer syn_testtoken_local' };
 const solid = (w: number, h: number): Raster => {
@@ -158,24 +158,20 @@ describe('alerts for a passed result that is still to be compared with its pictu
     const r = await post();
     await firing(r.agent);
     sent.length = 0;
-    assert.equal(
-      await pendingTick({ db: ctx.db, cfg: ctx.cfg, dns: fakeDns, fetch: undefined } as never),
-      0,
-      'not yet due',
-    );
+    assert.equal(await pendingTick({ db: ctx.db, cfg: ctx.cfg }), 0, 'not yet due');
     await q(`UPDATE pending_evals SET due_at = now() - interval '1 second'`);
     assert.equal(
       await pendingTick({
         db: ctx.db,
         cfg: ctx.cfg,
-        dns: fakeDns,
-        fetch: (async (_u: string, init: { body: string }) => {
+        fetch: async (_u: string, init: { body: string }) => {
           sent.push(init.body);
           return { ok: true, status: 200 };
-        }) as never,
+        },
       }),
       1,
     );
+    await settled();
     assert.equal(
       (await q('SELECT state FROM alert_state WHERE rule_id = $1', [ruleId])).rows[0].state,
       'ok',

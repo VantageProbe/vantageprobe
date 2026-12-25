@@ -16,43 +16,41 @@ func pathDefault() bool {
 	return !strings.EqualFold(strings.TrimSpace(getenv("NETWORK_PATH", "")), "off")
 }
 
-type pathResult struct {
-	hops   []Hop
-	note   string
-	mp     *MultiPath
-	at     time.Time
-	target string
+// foundPath is what tracing a path found.
+type foundPath struct {
+	hops []Hop
+	note string
+	mp   *MultiPath
 }
 
-// measurePathFor works out the path a check's traffic takes: to its proxy when it goes through one, otherwise to its destination. It uses the
-// path measured within the reuse time when there is one (see pathcache.go).
-func measurePathFor(c Check, ttl time.Duration, fresh bool, now time.Time) pathResult {
-	host, port := pathTarget(c)
-	if px := effectiveProxy(c); px != nil && c.Type != "tcp" && c.Type != "dns" {
-		// Through a proxy the traffic goes to the proxy: that is the path worth drawing.
-		hops, note, _, at := pathFor("proxy|"+proxyHostPort(px), ttl, fresh, now, func() ([]Hop, string, *MultiPath) {
-			h, n := proxyPath(px)
-			if cfgBool(c.Config, "rdns", true) {
-				nameHops(context.Background(), h)
-			}
-			return h, n, nil
-		})
-		note = strings.TrimSpace("The check goes through the proxy " + proxyHostPort(px) + ", so this is the path to the proxy. " + note)
-		return pathResult{hops: hops, note: note, at: at, target: px.Hostname()}
-	}
-	if host == "" {
-		return pathResult{}
-	}
-	hops, note, mp, at := pathFor("site|"+host+":"+strconv.Itoa(port), ttl, fresh, now, func() ([]Hop, string, *MultiPath) {
+// paths are the paths measured lately, by where they lead.
+var paths = keeper[foundPath]{
+	slots:   make(chan struct{}, max(1, envInt("MAX_CONCURRENT", 20))),
+	crowded: foundPath{note: "The path was not measured: too many others were being measured at the same time."},
+}
+
+// pathToSite measures the path to a check's destination.
+func pathToSite(c Check, host string, port int, window time.Duration) *measurement[foundPath] {
+	return paths.get("site|"+host+":"+strconv.Itoa(port), window, func() (foundPath, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		h, n, m := bestPath(ctx, host, port, defaultFlows("tcp"))
 		if cfgBool(c.Config, "rdns", true) {
 			nameHops(ctx, h)
 		}
-		return h, n, m
+		return foundPath{h, n, m}, len(h) > 0
 	})
-	return pathResult{hops: hops, note: note, mp: mp, at: at, target: host}
+}
+
+// pathToProxy measures the path to a proxy.
+func pathToProxy(c Check, px *url.URL, window time.Duration) *measurement[foundPath] {
+	return paths.get("proxy|"+proxyHostPort(px), window, func() (foundPath, bool) {
+		h, n := proxyPath(px)
+		if cfgBool(c.Config, "rdns", true) {
+			nameHops(context.Background(), h)
+		}
+		return foundPath{hops: h, note: n}, len(h) > 0
+	})
 }
 
 // pathCheckTypes are the check types whose traffic goes to one host worth tracing, with the port a TCP trace to it should use when the target does not
@@ -64,58 +62,119 @@ var pathCheckTypes = map[string]int{
 	"postgres": 5432, "mysql": 3306, "redis": 6379, "mongodb": 27017,
 }
 
-// startNetworkPath begins measuring the path of a web, API, browser, TCP, SSL or WebSocket check at once, beside the check itself, and returns what
-// adds it to the result when the check is done. So the path costs a run no time of its own (it is measured while the check runs), a path measured
-// recently is reused, and only a failing run, which is when the path is wanted, measures again, if what is kept is more than a minute old.
-// The hops use the same shape as a traceroute check's, and the control plane draws them the same way. Turned off with network_path=false.
-func startNetworkPath(c Check) func(runOutput) runOutput {
-	none := func(out runOutput) runOutput { return out }
-	if _, ok := pathCheckTypes[c.Type]; !ok {
-		return none
-	}
-	if !cfgBool(c.Config, "network_path", pathDefault()) {
-		return none
-	}
-	ttl := pathReuse(c)
-	now := time.Now()
-	ch := make(chan pathResult, 1)
-	go func() { ch <- measurePathFor(c, ttl, false, now) }()
-	return func(out runOutput) runOutput {
-		r := <-ch
-		if out.Result.Status != "passed" && (r.at.IsZero() || time.Since(r.at) > time.Minute) {
-			r = measurePathFor(c, ttl, true, time.Now())
-		}
-		data := map[string]any{}
-		if len(out.Result.Data) > 0 {
-			_ = json.Unmarshal(out.Result.Data, &data)
-		}
-		if r.target != "" {
-			data["path_target"] = r.target
-		}
-		if !r.at.IsZero() && time.Since(r.at) > 2*time.Second {
-			data["path_measured_at"] = r.at.UTC().Format(time.RFC3339) // reused from an earlier run
-		}
-		if len(r.hops) > 0 {
-			data["hops"] = r.hops
-			if r.mp != nil {
-				data["multipath"] = r.mp
-			}
-			if j := destinationJitter(r.hops); j != nil {
-				data["path_jitter_ms"] = *j
-			}
-		}
-		if r.note != "" {
-			data["path_note"] = r.note
-		}
-		out.Result.Data = mustJSON(data)
-		return out
-	}
+// runNetwork is what is measured about the network for one run: the path of its traffic and, when it goes through a proxy, how that does.
+//
+// Measuring begins with the check and goes on beside it, a measurement made recently is reused, and only a failing run, which is when it is
+// wanted, asks for one from the last minute. What is not there when the run is over follows later: the run does not wait for it.
+type runNetwork struct {
+	c      Check
+	window time.Duration
+	began  time.Time
+
+	target string                                             // where the path leads; empty when it is not wanted
+	about  string                                             // what is said about it whatever is found
+	ask    func(window time.Duration) *measurement[foundPath] // for the path
+	path   *measurement[foundPath]
 }
 
-// withNetworkPath is startNetworkPath for a result that is already in hand.
-//
-//nolint:unused // a convenience for the tests that already have a result in hand
-func withNetworkPath(c Check, out runOutput) runOutput { return startNetworkPath(c)(out) }
+// startNetwork begins measuring. The path is left out with network_path=false, the proxy with proxy_metrics=false.
+func startNetwork(c Check) *runNetwork {
+	n := &runNetwork{c: c, window: pathReuse(c), began: time.Now()}
+	px := effectiveProxy(c)
+	if px != nil && measuresProxy(c) {
+		n.askProxy(px, n.window) // it will be there, or on its way, when the run is over
+	}
+	if _, ok := pathCheckTypes[c.Type]; !ok || !cfgBool(c.Config, "network_path", pathDefault()) {
+		return n
+	}
+	host, port := pathTarget(c)
+	switch {
+	case px != nil && c.Type != "tcp" && c.Type != "dns":
+		// Through a proxy the traffic goes to the proxy: that is the path worth drawing.
+		n.target = px.Hostname()
+		n.about = "The check goes through the proxy " + proxyHostPort(px) + ", so this is the path to the proxy."
+		n.ask = func(window time.Duration) *measurement[foundPath] { return pathToProxy(c, px, window) }
+	case host != "":
+		n.target = host
+		n.ask = func(window time.Duration) *measurement[foundPath] { return pathToSite(c, host, port, window) }
+	default:
+		return n
+	}
+	n.path = n.ask(n.window)
+	return n
+}
+
+// finish adds what is known to the data of a run that is over, in the shape of a traceroute check's, so the control plane draws both the same
+// way. What is not known yet becomes the late part of the result.
+func (n *runNetwork) finish(out runOutput) runOutput {
+	over, window := time.Now(), n.window
+	data := map[string]any{}
+	if len(out.Result.Data) > 0 {
+		_ = json.Unmarshal(out.Result.Data, &data)
+	}
+	if out.Result.Status != "passed" {
+		window = min(window, pathOfFailure)
+	}
+	var waits []<-chan struct{}
+	var fill []func(map[string]any)
+	touched := false
+	if px := n.proxySection(data, window); px != nil {
+		touched = true
+		if px.ready() {
+			data["proxy"] = px.section()
+		} else {
+			data["proxy"] = proxyStats{Used: true, Address: px.addr, Note: px.note}
+			waits = append(waits, px.waits()...)
+			fill = append(fill, func(d map[string]any) { d["proxy"] = px.section() })
+		}
+	}
+	if n.path != nil {
+		touched = true
+		if n.path.ready() && !n.path.serves(window) {
+			n.path = n.ask(window)
+		}
+		add := func(d map[string]any) { n.addPath(d, over) }
+		if data["path_target"] = n.target; n.path.ready() {
+			add(data)
+		} else {
+			waits, fill = append(waits, n.path.done), append(fill, add)
+		}
+	}
+	if touched {
+		out.Result.Data = mustJSON(data)
+	}
+	if len(waits) > 0 {
+		out.Result.late = &late{waits: waits, facts: func() map[string]any {
+			d := map[string]any{}
+			for _, f := range fill {
+				f(d)
+			}
+			return d
+		}}
+	}
+	return out
+}
+
+// addPath puts the path into the data of a run, once it is there. It says when it was measured if that was not during the run.
+func (n *runNetwork) addPath(d map[string]any, over time.Time) {
+	at, p := n.path.at, n.path.val
+	d["path_target"] = n.target
+	if at.Before(n.began.Add(-2*time.Second)) || at.After(over.Add(2*time.Second)) {
+		d["path_measured_at"] = at.UTC().Format(time.RFC3339)
+	}
+	if len(p.hops) > 0 {
+		d["hops"] = p.hops
+		if p.mp != nil {
+			d["multipath"] = p.mp
+		}
+		if j := destinationJitter(p.hops); j != nil {
+			d["path_jitter_ms"] = *j
+		}
+	}
+	if note := strings.TrimSpace(n.about + " " + p.note); note != "" {
+		d["path_note"] = note
+	}
+}
 
 // pathTarget is the host and port the check really talks to: a URL's host with its scheme's port,
 // or host:port for a TCP check.

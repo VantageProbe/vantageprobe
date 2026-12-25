@@ -265,6 +265,28 @@ describe('traceroute checks', () => {
     assert.match(ev.body, /Loss starts at hop 2/);
     assert.match(ev.body, /Details: http:\/\/cp\.test\/runs\/job-/);
   });
+
+  it('says in the evidence when the path was measured, and why there is none', async () => {
+    await addCheck(ctx, { name: 'Late', slug: 'late' });
+    const evidence = async (result: Record<string, unknown>) => {
+      const uid = await dispatch(ctx, 'late', result);
+      return (await ctx.app.inject({ url: `/runs/${uid}/evidence.md`, headers: ADMIN })).body;
+    };
+    const path_measured_at = '2026-12-01T10:00:00.000Z';
+    assert.match(
+      await evidence({ data: { hops: [{ hop: 1, ip: '203.0.113.1' }], path_measured_at } }),
+      /## Traceroute\n\nMeasured \(UTC\): 2026-12-01T10:00:00\.000Z\n\n\| Hop \|/,
+    );
+    assert.match(
+      await evidence({ path_pending: true }),
+      /## Traceroute\n\nThe network path of this run is still being measured\.\n/,
+    );
+    assert.match(
+      await evidence({ data: { path_note: 'the name does not resolve' } }),
+      /## Traceroute\n\nThe name does not resolve/,
+    );
+    assert.doesNotMatch(await evidence({}), /Traceroute/);
+  });
 });
 
 describe('waterfall', () => {

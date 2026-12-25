@@ -59,51 +59,67 @@ export const slowerThanUsual = (ms: number, usual: number) =>
 export const fasterThanUsual = (ms: number, usual: number) =>
   usual - ms >= Math.max(50, usual * 0.3);
 
-export async function explainRun(
+/** Where the problem of a run is, in sentences: each is empty when there is nothing to say about it. */
+export interface Why {
+  /** Who else sees it, and so how far it reaches. */
+  reach: string;
+  /** The steps that took longer than they do for this agent. */
+  slower: string;
+  /** What the error points at. */
+  points: string;
+}
+
+/** `steps: false` leaves out the comparison with this agent's usual step times, which reads a week of them. */
+export async function explain(
   db: Db,
   checkId: string,
-  agentId: string,
   runUid: string,
-): Promise<string> {
+  { steps = true }: { steps?: boolean } = {},
+): Promise<Why> {
+  const why: Why = { reach: '', slower: '', points: '' };
   const run = (
-    await db.query('SELECT status, error, duration_ms FROM runs WHERE uid = $1 AND check_id = $2', [
-      runUid,
-      checkId,
-    ])
+    await db.query<{ status: string; error: string | null; agent_uuid: string | null }>(
+      'SELECT status, error, agent_uuid FROM runs WHERE uid = $1 AND check_id = $2',
+      [runUid, checkId],
+    )
   ).rows[0];
-  if (!run) return '';
-  const parts: string[] = [];
+  if (!run) return why;
 
   // Who else is affected right now?
   const latest = (
-    await db.query(
+    await db.query<{ name: string; site: string; status: string }>(
       `SELECT a.name, a.site, r.status FROM run_latest r JOIN agents a ON a.id = r.agent_uuid
-     WHERE r.check_id = $1 AND r.ts > now() - interval '20 minutes' AND NOT r.maintenance`,
+     WHERE r.check_id = $1 AND r.ts > now() - interval '20 minutes' AND NOT r.maintenance AND NOT a.system ORDER BY a.name`,
       [checkId],
     )
   ).rows;
-  if (latest.length > 1) {
-    const bad = latest.filter((r) => r.status === 'failed'),
-      mine = run.status === 'failed';
-    if (mine && bad.length === latest.length)
-      parts.push(
-        `Every agent that ran it recently is failing (${latest.length} of ${latest.length}), so the problem is at or near the service itself, not on one agent's network.`,
-      );
-    else if (mine && bad.length < latest.length) {
+  const bad = latest.filter((r) => r.status === 'failed');
+  const fine = latest.length - bad.length;
+  if (run.status === 'failed' && latest.length > 1) {
+    if (!fine)
+      why.reach = `Every agent that ran it recently is failing (${latest.length} of ${latest.length}), so the problem is at or near the service itself, not on one agent's network.`;
+    else if (bad.length) {
       const sites = [...new Set(bad.map((r) => r.site))];
-      parts.push(
-        `Only ${bad.length} of ${latest.length} agents fail (${bad.map((r) => r.name).join(', ')}${sites.length === 1 ? `, all at site ${sites[0]}` : ''}), while the others still succeed: the problem is between ${sites.length === 1 ? `site ${sites[0]}` : 'those agents'} and the service, not the service.`,
-      );
+      const site = sites.length === 1 ? sites[0] : '';
+      const one = bad.length === 1;
+      why.reach = `Only ${bad.length} of ${latest.length} agents ${one ? 'fails' : 'fail'} (${bad.map((r) => r.name).join(', ')}${site ? `, ${one ? '' : 'all '}at site ${site}` : ''}), while the other${fine === 1 ? ' still succeeds' : 's still succeed'}: the problem is between ${site ? `site ${site}` : one ? 'that agent' : 'those agents'} and the service, not the service.`;
     }
   }
 
   // Which step is slower than this agent normally sees?
-  const steps = (await db.query('SELECT step, ms FROM run_steps WHERE run_uid = $1', [runUid]))
-    .rows;
-  if (steps.length) {
-    const base = await usualSteps(db, checkId, agentId);
-    const slow = steps
-      .map((s) => ({ step: s.step as string, ms: Number(s.ms), med: base.get(s.step) }))
+  const took =
+    steps && run.agent_uuid
+      ? (
+          await db.query<{ step: string; ms: number }>(
+            'SELECT step, ms FROM run_steps WHERE run_uid = $1',
+            [runUid],
+          )
+        ).rows
+      : [];
+  if (took.length) {
+    const base = await usualSteps(db, checkId, run.agent_uuid!);
+    const slow = took
+      .map((s) => ({ step: s.step, ms: Number(s.ms), med: base.get(s.step) }))
       .filter(
         (s) =>
           s.med !== undefined && s.step.toUpperCase() !== 'TOTAL' && slowerThanUsual(s.ms, s.med!),
@@ -111,14 +127,14 @@ export async function explainRun(
       .sort((a, b) => b.ms - b.med! - (a.ms - a.med!))
       .slice(0, 3);
     if (slow.length)
-      parts.push(
-        `Slower than this agent usually sees: ${slow.map((s) => `${stepDisplay(s.step)} ${fmt(s.ms)} (usually ${fmt(s.med!)})`).join(', ')}.`,
-      );
+      why.slower = `Slower than this agent usually sees: ${slow.map((s) => `${stepDisplay(s.step)} ${fmt(s.ms)} (usually ${fmt(s.med!)})`).join(', ')}.`;
   }
 
-  if (run.status === 'failed' && run.error) {
-    const c = classifyError(String(run.error));
-    if (c) parts.push(c);
-  }
-  return parts.join(' ');
+  if (run.status === 'failed' && run.error) why.points = classifyError(run.error);
+  return why;
 }
+
+export const whyText = (w: Why): string => [w.reach, w.slower, w.points].filter(Boolean).join(' ');
+
+export const explainRun = async (db: Db, checkId: string, runUid: string): Promise<string> =>
+  whyText(await explain(db, checkId, runUid));

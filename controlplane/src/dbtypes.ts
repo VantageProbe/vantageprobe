@@ -69,15 +69,16 @@ export interface AlertEventRow {
   agent_id: string | null;
   run_uid: string | null;
   detail: any | null;
+  tell_at: Date | null;
 }
 
 export interface AlertOutboxRow {
   id: string;
   dedup_key: string;
   org_id: string;
-  rule_id: string;
-  check_id: string;
-  agent_id: string;
+  rule_id: string | null;
+  check_id: string | null;
+  agent_id: string | null;
   state: string;
   reminder: boolean;
   since: Date;
@@ -90,6 +91,11 @@ export interface AlertOutboxRow {
   last_error: string | null;
   created_at: Date;
   sent_at: Date | null;
+  alert_key: string | null;
+  channel_id: string | null;
+  sending_until: Date | null;
+  open: boolean;
+  reached: string[] | null;
 }
 
 export interface AlertRuleChannelRow {
@@ -134,6 +140,8 @@ export interface AlertStateRow {
   ack_note: string | null;
   fired_run_uid: string | null;
   reading: string | null;
+  reminded_at: Date | null;
+  told_at: Date | null;
 }
 
 export interface AlertTicketRow {
@@ -496,6 +504,8 @@ export interface JobRow {
   cancelled_at: Date | null;
   watched_at: Date | null;
   timeout_seconds: number | null;
+  org_id: string | null;
+  lane: string | null;
 }
 
 export interface LiveFrameRow {
@@ -649,10 +659,12 @@ export interface PasswordTokenRow {
 export interface PendingEvalRow {
   uid: string;
   check_id: string;
-  slug: string;
+  slug: string | null;
   agent_uuid: string;
-  agent_id: string;
+  agent_id: string | null;
   due_at: Date;
+  tries: number;
+  held: boolean;
 }
 
 export interface ProxyProfileRow {
@@ -760,6 +772,7 @@ export interface RunLatestRow {
   agent_name: string;
   agent_site: string | null;
   maintenance: boolean;
+  path_pending: boolean | null;
 }
 
 export interface RunRequestRow {
@@ -857,6 +870,7 @@ export interface RunRow {
   org_id: string;
   check_version: number | null;
   manual: boolean;
+  path_pending: boolean | null;
 }
 
 export interface SchedGenRow {

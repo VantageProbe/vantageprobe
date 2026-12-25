@@ -3,6 +3,11 @@ import type { Config } from '../src/config';
 import type { DnsLike } from '../src/ipinfo';
 import { buildApp } from '../src/app';
 import { bootstrap } from '../src/server';
+import { judge } from '../src/alertjudge';
+import type { Listener } from '../src/listener';
+import type { Sender } from '../src/alertoutbox';
+import { settled } from '../src/background';
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +18,13 @@ export const RUNTIME_ROLE = /^[a-z_][a-z0-9_]*$/.test(process.env.TEST_RUNTIME_R
   : '';
 
 export const TEST_DB = process.env.TEST_DATABASE_URL ?? 'postgresql://pgtest@localhost:5544/cptest';
+
+/** Starts a line for notifications and waits until it hears. Whoever listens on it is set up first; stop it when done. */
+export async function up(line: Listener): Promise<void> {
+  line.start();
+  for (const end = Date.now() + 10_000; !line.live; await new Promise((r) => setTimeout(r, 10)))
+    assert.ok(Date.now() < end, 'notifications from Postgres arrive');
+}
 
 export async function freshDb(): Promise<ScopedPool> {
   const pool = connect(TEST_DB);
@@ -187,8 +199,18 @@ export async function makeApp(
   await bootstrap(db, cfg);
   const app = buildApp({ db, cfg, dns: fakeDns, fetch: fetchFn, mail, ...extra });
   await app.ready();
+  const inject = app.inject.bind(app) as (o: unknown) => ReturnType<typeof app.inject>;
+  // What a request leaves going on in the background (alert notices, workflows) is over when a test looks at the outcome.
+  const settledInject = async (o: unknown) => {
+    const r = await inject(o);
+    await settled();
+    return r;
+  };
+  app.inject = settledInject as unknown as typeof app.inject;
   return {
     app,
+    /** The same without waiting for that. */
+    injectNow: inject as typeof app.inject,
     db,
     cfg,
     close: async () => {
@@ -196,6 +218,21 @@ export async function makeApp(
       await db.end();
     },
   };
+}
+
+/** What a timer does, together with what it leaves going on in the background. */
+export async function done<T>(work: Promise<T>): Promise<T> {
+  const r = await work;
+  await settled();
+  return r;
+}
+
+/** Has the alert rules look at what is stored for a check on an agent, and waits until everybody has been told. */
+export async function lookAtRules(s: Sender, checkId: string, agentId: string): Promise<void> {
+  const { rows } = await s.db.query('SELECT org_id FROM checks WHERE id = $1', [checkId]);
+  const missed = await judge(s, rows[0].org_id, [{ checkId, agentId }]);
+  assert.equal(missed.size, 0, 'the rules could be looked at');
+  await settled();
 }
 
 // ---- shared helpers for flows that need real jobs ----

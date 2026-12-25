@@ -1,11 +1,7 @@
-/* The checks list as a status board: each row's countdown to its next scheduled run, kept current every second. The list itself is
-   refreshed in place when results arrive (pulse.js), so the rows are looked up afresh on every tick; the server's clock, written on the
-   list, corrects for a browser clock that is off. */
+/* The checks list as a status board: each row's countdown to its next scheduled run, kept current every second by the server's clock
+   (times.js). The list itself is refreshed in place when results arrive (pulse.js), so the rows are looked up afresh on every tick. */
 (function () {
   'use strict';
-  var skew = 0,
-    seenNow = '';
-
   function dur(s) {
     if (s < 60) return s + 's';
     var m = Math.floor(s / 60),
@@ -16,16 +12,8 @@
   }
 
   function tick() {
-    var list = document.querySelector('.board-list[data-now]');
-    if (!list) return;
-    var at = list.getAttribute('data-now');
-    if (at !== seenNow) {
-      seenNow = at;
-      var t = Date.parse(at);
-      if (!isNaN(t)) skew = t - Date.now();
-    }
-    var now = Date.now() + skew;
-    var els = list.querySelectorAll('time[data-due]');
+    var now = window.VantageProbeTimes.now();
+    var els = document.querySelectorAll('.board-list time[data-due]');
     for (var i = 0; i < els.length; i++) {
       var due = Date.parse(els[i].getAttribute('data-due'));
       if (isNaN(due)) continue;
@@ -48,6 +36,7 @@
       if (!document.hidden) tick();
     }, 1000);
     document.addEventListener('visibilitychange', tick);
+    document.addEventListener('pulse:updated', tick);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();

@@ -1,7 +1,7 @@
 import type { User } from './auth';
 import type { Db } from './db';
 import { sectionTabs, head } from './pages.kit';
-import { ago, fmtMs, html, layout } from './views';
+import { fmtMs, html, layout, type Raw, timeAgo } from './views';
 import type { AgentRow, CheckRow } from './dbtypes';
 import { mapPosition, PROVIDER_NAMES } from './regions';
 
@@ -12,13 +12,15 @@ export interface Marker {
   lat: number;
   lon: number;
   state: MapState;
-  items: { agent: MapAgent; state: MapState; note: string }[];
+  items: { agent: MapAgent; state: MapState; note: string | Raw }[];
 }
 
 /** An agent as the map reads it: where it is, whether it is online, and, when a check is chosen, what it last saw of it. */
-export type MapAgent = Pick<AgentRow, 'name' | 'enabled' | 'lat' | 'lon' | 'location_label'> &
+export type MapAgent = Pick<
+  AgentRow,
+  'name' | 'enabled' | 'last_seen' | 'lat' | 'lon' | 'location_label'
+> &
   Partial<Pick<AgentRow, 'id' | 'site' | 'provider' | 'region' | 'location_source'>> & {
-    age: string | number | null;
     online: boolean;
     run_status?: string | null;
     run_ms?: number | null;
@@ -37,7 +39,7 @@ export async function mapAgents(
 ): Promise<MapAgent[]> {
   return (
     await db.query<MapAgent>(
-      `SELECT a.id, a.name, a.site, a.enabled, a.provider, a.region, a.lat, a.lon, a.location_label, a.location_source, extract(epoch from now() - a.last_seen) AS age,
+      `SELECT a.id, a.name, a.site, a.enabled, a.provider, a.region, a.lat, a.lon, a.location_label, a.location_source, a.last_seen,
               (a.enabled AND a.last_seen > now() - interval '90 seconds') AS online, l.status AS run_status, l.duration_ms AS run_ms, l.error AS run_error, s.total AS checks_total, s.failing AS checks_failing
        FROM agents a LEFT JOIN run_latest l ON l.agent_uuid = a.id AND l.check_id = $2
        LEFT JOIN LATERAL (SELECT count(*) AS total, array_remove(array_agg(c.name ORDER BY c.name) FILTER (WHERE r.status <> 'passed'), NULL) AS failing
@@ -56,10 +58,9 @@ const RANK: Record<MapState, number> = { off: 0, ok: 1, warn: 2, bad: 3 };
  * One agent as the map shows it. With no check chosen it is whether the agent is online; with a
  * check, what that agent last saw of it.
  */
-export function agentState(a: MapAgent, check: boolean): { state: MapState; note: string } {
+export function agentState(a: MapAgent, check: boolean): { state: MapState; note: string | Raw } {
   if (!a.enabled) return { state: 'off', note: 'disabled' };
-  if (!a.online)
-    return { state: 'bad', note: `offline, last seen ${a.age === null ? 'never' : ago(a.age)}` };
+  if (!a.online) return { state: 'bad', note: html`offline, last seen ${timeAgo(a.last_seen)}` };
   if (!check) {
     const total = Number(a.checks_total ?? 0);
     const failing = a.checks_failing ?? [];

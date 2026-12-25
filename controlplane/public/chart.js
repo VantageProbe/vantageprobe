@@ -161,7 +161,8 @@
   function Chart(root) {
     ALL.push(this);
     this.root = root;
-    this.spec = JSON.parse(root.getAttribute('data-spec'));
+    this.says = root.getAttribute('data-spec');
+    this.spec = JSON.parse(this.says);
     this.hidden = {};
     this.zoom = null;
     this.real = this.spec.series || []; // the series as the server sent them: the views below draw from these
@@ -415,12 +416,14 @@
       this.zoom = null;
       this.hidden = {};
     }
+    var at = keep ? this.hover : null; // what is being pointed at stays pointed at
     this.hover = null;
     this.clearSel();
     var lg = this.legend;
     lg.style.minHeight = lg.offsetHeight + 'px';
     this.applyView();
     this.buildLegend();
+    if (at !== null) this.hover = this.snap(at);
     this.draw();
     this.rebuildSplit();
     requestAnimationFrame(function () {
@@ -2327,7 +2330,24 @@
       }
     }
   }
+  // The page was brought up to date (pulse.js): a chart takes what the server says now. One with a range strip asks for the runs of its period
+  // itself (rangenav.js) and takes only what stands around them: the alerts and the maintenance, the changes, the limits.
+  function refresh() {
+    document.querySelectorAll('.ichart[data-spec]').forEach(function (e) {
+      var c = e.__chart,
+        says = e.getAttribute('data-spec');
+      if (!c || c.says === says) return;
+      c.says = says;
+      var now = JSON.parse(says);
+      ['bands', 'events', 'limits'].forEach(function (k) {
+        c.spec[k] = now[k];
+      });
+      if (document.querySelector('.rangenav[data-chart="' + e.parentNode.id + '"]')) c.draw();
+      else c.setData(now, null, true);
+    });
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
+  document.addEventListener('pulse:updated', refresh);
   window.VantageProbeCharts = { init: init };
 })();

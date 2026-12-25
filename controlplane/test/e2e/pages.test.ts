@@ -354,17 +354,17 @@ describe(
         // the second opens the list of what failed to load, which says it is a list of 3 of 140
         await page.click('.txchip:has-text("failed to load")');
         assert.equal(
-          await page.locator('#tx-failed').evaluate((e: HTMLDetailsElement) => e.open),
+          await page.locator('[data-sec="failed"]').evaluate((e: HTMLDetailsElement) => e.open),
           true,
         );
         assert.match(
-          (await page.locator('#tx-failed > summary').textContent()) ?? '',
+          (await page.locator('[data-sec="failed"] > summary').textContent()) ?? '',
           /Requests that failed to load\s*140/,
         );
-        const card = await page.locator('#tx-failed > .card').textContent();
+        const card = await page.locator('[data-sec="failed"] > .card').textContent();
         assert.match(card ?? '', /nothing to time/);
         assert.match(card ?? '', /The first 3 are listed; 140 failed in all\./);
-        assert.equal(await page.locator('#tx-failed tbody tr').count(), 3);
+        assert.equal(await page.locator('[data-sec="failed"] tbody tr').count(), 3);
         await context.close();
       });
 
@@ -393,27 +393,31 @@ describe(
         });
         const page = await context.newPage();
         await page.goto(`${base}/checks/${check}#transaction`);
-        await page.waitForSelector('#tx-failed');
-        const open = () => page.locator('#tx-failed').evaluate((e: HTMLDetailsElement) => e.open);
+        await page.waitForSelector('[data-sec="failed"]');
+        const open = () =>
+          page.locator('[data-sec="failed"]').evaluate((e: HTMLDetailsElement) => e.open);
         assert.equal(await open(), false, 'a long list starts out of the way');
-        await page.click('#tx-failed > summary');
+        await page.click('[data-sec="failed"] > summary');
         assert.equal(await open(), true);
         // filter on any column
-        const rows = () => page.locator('#tx-failed tbody tr');
+        const rows = () => page.locator('[data-sec="failed"] tbody tr');
         assert.equal(await rows().count(), 12);
-        await page.fill('#tx-failed .txdt-bar input', 'tracker7.');
+        await page.fill('[data-sec="failed"] .txdt-bar input', 'tracker7.');
         assert.equal(await rows().count(), 1);
-        assert.match((await page.textContent('#tx-failed .txdt-bar .mut')) ?? '', /1 of 12 rows/);
-        await page.fill('#tx-failed .txdt-bar input', 'ERR_ABORTED');
+        assert.match(
+          (await page.textContent('[data-sec="failed"] .txdt-bar .mut')) ?? '',
+          /1 of 12 rows/,
+        );
+        await page.fill('[data-sec="failed"] .txdt-bar input', 'ERR_ABORTED');
         assert.equal(await rows().count(), 6, 'the reason is searched too');
-        await page.fill('#tx-failed .txdt-bar input', 'nothing like this');
+        await page.fill('[data-sec="failed"] .txdt-bar input', 'nothing like this');
         assert.match((await rows().first().textContent()) ?? '', /Nothing matches/);
-        await page.fill('#tx-failed .txdt-bar input', '');
+        await page.fill('[data-sec="failed"] .txdt-bar input', '');
         // order by a heading, and back the other way
         const first = async () => (await rows().first().locator('td').first().textContent()) ?? '';
-        await page.click('#tx-failed .txdt-sort:has-text("Request")');
+        await page.click('[data-sec="failed"] .txdt-sort:has-text("Request")');
         assert.match(await first(), /tracker1\./);
-        await page.click('#tx-failed .txdt-sort:has-text("Request")');
+        await page.click('[data-sec="failed"] .txdt-sort:has-text("Request")');
         assert.match(
           await first(),
           /tracker9\./,
@@ -421,11 +425,11 @@ describe(
         );
         // it stays open on reload, and a closed one stays closed
         await page.reload();
-        await page.waitForSelector('#tx-failed');
+        await page.waitForSelector('[data-sec="failed"]');
         assert.equal(await open(), true);
-        await page.click('#tx-failed > summary');
+        await page.click('[data-sec="failed"] > summary');
         await page.reload();
-        await page.waitForSelector('#tx-failed');
+        await page.waitForSelector('[data-sec="failed"]');
         assert.equal(await open(), false);
         await context.close();
       });

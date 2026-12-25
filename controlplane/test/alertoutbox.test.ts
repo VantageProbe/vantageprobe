@@ -1,14 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { addCheckVia, makeApp, runCheck, type TestCtx } from './helpers';
-import {
-  enqueue,
-  outboxTick,
-  permanent,
-  waitAfter,
-  MAX_ATTEMPTS,
-  type Notice,
-} from '../src/alertoutbox';
+import { addCheckVia, done, makeApp, runCheck, type TestCtx } from './helpers';
+import { outboxTick, permanent, queueNotice, waitAfter, MAX_ATTEMPTS } from '../src/alertoutbox';
 
 // A change of state and the notice for it are written together; delivery can fail or be interrupted and the notice is still there.
 describe('the alert outbox', () => {
@@ -68,7 +61,7 @@ describe('the alert outbox', () => {
     answer = 200;
     bodies.length = 0;
     await due();
-    assert.equal(await outboxTick(sender(), Date.now()), 1);
+    assert.equal(await done(outboxTick(sender())), 1);
     r = await rows();
     assert.equal(r[0].status, 'sent');
     assert.equal(bodies.length, 1, 'sent once');
@@ -84,7 +77,7 @@ describe('the alert outbox', () => {
     await runCheck(ctx, 'shop', { status: 'failed', error: 'boom' });
     await due();
     // the worker as scheduler.ts builds it in production: no fetch given
-    await outboxTick({ db: ctx.db, cfg: ctx.cfg });
+    await done(outboxTick({ db: ctx.db, cfg: ctx.cfg }));
     const r = (await rows())[0];
     assert.equal(r.attempts, 2, 'the retry was made');
     assert.doesNotMatch(
@@ -95,18 +88,35 @@ describe('the alert outbox', () => {
   });
 
   it('is sent by the worker when the process died between the state change and the send', async () => {
-    // what is left behind when the claim committed and the process stopped before delivering
-    answer = 200;
+    await runCheck(ctx, 'shop', { status: 'failed', error: 'boom' });
+    // what is left behind when the change was committed and the process stopped before delivering
+    await ctx.db.query(
+      `UPDATE alert_outbox SET status = 'pending', attempts = 0, sent_at = NULL, open = false, next_attempt_at = now()`,
+    );
+    bodies.length = 0;
+    assert.equal(await done(outboxTick(sender())), 1);
+    assert.equal(bodies.length, 1);
+    assert.equal((await rows())[0].status, 'sent');
+  });
+
+  it('sends what an earlier version queued, which kept the whole channel with the notice', async () => {
     await runCheck(ctx, 'shop', { status: 'failed', error: 'boom' });
     const n = (await ctx.db.query(`SELECT * FROM alert_outbox`)).rows[0];
     await ctx.db.query(`DELETE FROM alert_outbox`);
+    const channel = {
+      name: 'hook',
+      kind: 'webhook',
+      url: 'https://hooks.example.com/then',
+      sign_secret: null,
+      settings: null,
+    };
     await ctx.db.query(
-      `INSERT INTO alert_outbox (dedup_key, org_id, rule_id, check_id, agent_id, state, since, channel, event, status, attempts)
-       VALUES ('lost', $1,$2,$3,$4,'firing',$5,$6,$7,'pending',0)`,
-      [n.org_id, n.rule_id, n.check_id, n.agent_id, n.since, n.channel, n.event],
+      `INSERT INTO alert_outbox (dedup_key, org_id, rule_id, check_id, agent_id, state, since, channel, event)
+       VALUES ('an earlier one', $1,$2,$3,$4,'firing',$5,$6,$7)`,
+      [n.org_id, n.rule_id, n.check_id, n.agent_id, n.since, channel, n.event],
     );
     bodies.length = 0;
-    assert.equal(await outboxTick(sender()), 1);
+    assert.equal(await done(outboxTick(sender())), 1);
     assert.equal(bodies.length, 1);
     assert.equal((await rows())[0].status, 'sent');
   });
@@ -118,7 +128,7 @@ describe('the alert outbox', () => {
     await runCheck(ctx, 'shop', { status: 'passed' }); // recovered; its own notice goes out
     bodies.length = 0;
     await due();
-    await outboxTick(sender());
+    await done(outboxTick(sender()));
     const r = await rows();
     assert.equal(r[0].status, 'superseded', 'the old firing notice');
     assert.equal(r[0].state, 'firing');
@@ -137,7 +147,7 @@ describe('the alert outbox', () => {
     await runCheck(ctx, 'shop', { status: 'failed', error: 'again' });
     for (let i = 1; i < MAX_ATTEMPTS; i++) {
       await due();
-      await outboxTick(sender());
+      await done(outboxTick(sender()));
     }
     const r = await rows();
     assert.equal(r[0].status, 'dead');
@@ -148,19 +158,17 @@ describe('the alert outbox', () => {
   it('never queues the same change twice', async () => {
     await runCheck(ctx, 'shop', { status: 'failed', error: 'boom' });
     const n = (await ctx.db.query(`SELECT * FROM alert_outbox`)).rows[0];
-    const again: Notice = {
-      key: n.dedup_key,
-      orgId: n.org_id,
-      ruleId: n.rule_id,
-      checkId: n.check_id,
-      agentId: n.agent_id,
+    const again = await queueNotice(ctx.db, {
+      org: n.org_id,
+      alert: n.alert_key,
+      of: { ruleId: n.rule_id, checkId: n.check_id, agentId: n.agent_id },
       state: 'firing',
-      reminder: false,
       since: n.since,
-      channel: n.channel,
       event: n.event,
-    };
-    assert.deepEqual(await enqueue(ctx.db, [again]), []);
+      eventId: n.event_id,
+      channels: [n.channel_id],
+    });
+    assert.deepEqual(again, []);
     assert.equal((await rows()).length, 1);
   });
 

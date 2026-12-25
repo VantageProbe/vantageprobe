@@ -1,0 +1,1 @@
+A workflow that waits longer than ten minutes, or whose server stops in the middle of a step, goes on where it was instead of failing. When many alerts start at once, a team's workflows run five at a time and the rest take their turn.

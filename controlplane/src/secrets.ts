@@ -155,43 +155,46 @@ export interface ExternalRef {
   reference: Record<string, unknown>;
 }
 
-export async function loadSecretValues(
-  db: Db,
-  cfg: Config,
-  orgId: string,
-  names: Iterable<string>,
-): Promise<{
+/** What is known about a set of secret names. */
+export interface SecretValues {
   values: Map<string, string>;
   /** names with no value here, including the ones kept in another system */
   missing: string[];
   external: Map<string, ExternalRef>;
-}> {
+}
+
+export async function loadSecretValues(
+  db: Pick<Db, 'query'>,
+  cfg: Config,
+  orgId: string,
+  names: Iterable<string>,
+): Promise<SecretValues> {
   const want = [...names];
   const values = new Map<string, string>();
   const external = new Map<string, ExternalRef>();
   if (!want.length) return { values, missing: [], external };
-  const ext = await db.query(
-    'SELECT name, provider, reference FROM secrets WHERE org_id = $1 AND name = ANY($2) AND provider IS NOT NULL',
+  const { rows } = await db.query<{
+    name: string;
+    provider: string | null;
+    reference: Record<string, unknown> | null;
+    ciphertext: string | null;
+  }>(
+    'SELECT name, provider, reference, ciphertext FROM secrets WHERE org_id = $1 AND name = ANY($2)',
     [orgId, want],
   );
-  for (const r of ext.rows)
-    external.set(r.name, { provider: r.provider, reference: r.reference ?? {} });
   const key = secretsKey(cfg);
-  if (key) {
-    const { rows } = await db.query(
-      'SELECT name, ciphertext FROM secrets WHERE org_id = $1 AND name = ANY($2) AND ciphertext IS NOT NULL',
-      [orgId, want],
-    );
-    const keys = [key, ...previousKeys(cfg)];
-    for (const r of rows) {
-      try {
-        values.set(
-          r.name,
-          decryptWithAny(keys, orgId, r.name, r.ciphertext, cfg.secretsLegacyRead).plain,
-        );
-      } catch {
-        /* wrong key: counts as missing */
-      }
+  const keys = key ? [key, ...previousKeys(cfg)] : [];
+  for (const r of rows) {
+    if (r.provider !== null)
+      external.set(r.name, { provider: r.provider, reference: r.reference ?? {} });
+    if (r.ciphertext === null || !keys.length) continue;
+    try {
+      values.set(
+        r.name,
+        decryptWithAny(keys, orgId, r.name, r.ciphertext, cfg.secretsLegacyRead).plain,
+      );
+    } catch {
+      /* wrong key: counts as missing */
     }
   }
   return { values, missing: want.filter((n) => !values.has(n)), external };
@@ -209,26 +212,19 @@ const substitute = (v: unknown, values: Map<string, string>, keep: Set<string>):
   return v;
 };
 
-/** What the agent receives for a leased job: placeholders replaced, plus env for browser checks and any names that are not defined. */
-export async function resolveForJob(
-  db: Db,
-  cfg: Config,
-  orgId: string,
+/** Secrets put into a check for the agent: placeholders replaced, every value as an environment variable too, and the names that are not defined. */
+export function substituteSecrets(
   check: { target: string; config: unknown },
-  /** More names to deliver: the ones a browser test refers to in its own steps. */
-  extra: Iterable<string> = [],
-): Promise<{
+  { values, missing, external }: SecretValues,
+): {
   target: string;
   config: unknown;
   env: Record<string, string>;
   missing: string[];
   external: Record<string, ExternalRef>;
-}> {
-  const names = secretRefs(check.target, check.config);
-  for (const n of extra) names.add(n);
-  if (!names.size)
+} {
+  if (!values.size && !missing.length)
     return { target: check.target, config: check.config, env: {}, missing: [], external: {} };
-  const { values, missing, external } = await loadSecretValues(db, cfg, orgId, names);
   const env: Record<string, string> = {};
   for (const [n, v] of values) env[`VANTAGEPROBE_SECRET_${n}`] = v;
   const keep = new Set(external.keys());
@@ -241,25 +237,48 @@ export async function resolveForJob(
   };
 }
 
-/** Replaces every secret value in a result with ***, so a response that echoes a token never reaches the database. */
+/** Is this text the same inside a JSON string, however deep it is nested? */
+const plainInJson = (s: string): boolean => JSON.stringify(s).length === s.length + 2;
+
+/**
+ * Replaces every secret value in a result with ***, so a response that echoes a token never reaches the database. Only text is changed: a
+ * secret made of digits must not turn a number that happens to contain it into something that is no longer a result.
+ */
 export function scrubValues<T>(body: T, values: Iterable<string>): T {
   const vs = [...values].filter((v) => v.length >= 4).sort((a, b) => b.length - a.length);
   if (!vs.length) return body;
-  let s = JSON.stringify(body);
-  for (const v of vs) {
-    const b = Buffer.from(v, 'utf8');
-    const b64 = b.toString('base64');
-    const forms = new Set([
-      v,
-      JSON.stringify(v).slice(1, -1),
-      encodeURIComponent(v),
-      b64,
-      b64.replace(/=+$/, ''),
-      b.toString('base64url'),
-    ]);
-    for (const form of forms) s = s.split(form).join('***');
+  const forms = [
+    ...new Set(
+      vs.flatMap((v) => {
+        const b = Buffer.from(v, 'utf8');
+        const b64 = b.toString('base64');
+        return [
+          v,
+          JSON.stringify(v).slice(1, -1),
+          encodeURIComponent(v),
+          b64,
+          b64.replace(/=+$/, ''),
+          b.toString('base64url'),
+        ];
+      }),
+    ),
+  ];
+  if (forms.every(plainInJson)) {
+    const whole = JSON.stringify(body);
+    if (!forms.some((f) => whole.includes(f))) return body; // nearly always: looked for once in the whole result instead of string by string
   }
-  return JSON.parse(s) as T;
+  const text = (s: string): string => {
+    for (const f of forms) if (s.includes(f)) s = s.split(f).join('***');
+    return s;
+  };
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') return text(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object')
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), walk(x)]));
+    return v;
+  };
+  return walk(body) as T;
 }
 
 export async function listSecrets(db: Db, orgId: string) {

@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { AGENT_AUTH, addCheckVia, makeApp, runCheck, type TestCtx } from './helpers';
-import { correctStart } from '../src/ingest';
+import { correctStart } from '../src/resultrows';
 
 const T = (s: string) => new Date(`2026-06-01T12:${s}Z`);
 

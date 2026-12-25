@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, addCheckVia, enc, form, makeApp, type TestCtx } from './helpers';
-import { evaluateAlerts, METRIC_RULES } from '../src/alerts';
+import { ADMIN, addCheckVia, enc, form, lookAtRules, makeApp, type TestCtx } from './helpers';
+import { METRIC_RULES } from '../src/alertrules';
 
 describe('alert rules on proxy, jitter and clock numbers', () => {
   let ctx: TestCtx;
@@ -20,15 +20,9 @@ describe('alert rules on proxy, jitter and clock numbers', () => {
       `INSERT INTO runs (uid, run_id, ts, check_id, org_id, agent_uuid, agent_id, agent_site, test_id, status, duration_ms, extra) VALUES ($1,$1,now(),$2,$3,$4,'local','hq','c',$5,100,$6)`,
       [uid, checkId, org, agent, status, JSON.stringify({ data })],
     );
-    return uid;
   };
-  const eval_ = (uid: string) =>
-    evaluateAlerts(
-      ctx.db,
-      ctx.cfg,
-      { checkId, checkSlug: 'c', agentId: agent, agentName: 'local', runUid: uid },
-      fetchFn,
-    );
+  const look = (_run: unknown) =>
+    lookAtRules({ db: ctx.db, cfg: ctx.cfg, fetch: fetchFn }, checkId, agent);
   const rule = async (kind: string, threshold: number, consecutive = 1) => {
     const r = await ctx.app.inject({
       method: 'POST',
@@ -57,6 +51,21 @@ describe('alert rules on proxy, jitter and clock numbers', () => {
   });
   after(async () => {
     await ctx.close();
+  });
+
+  it('take a loss that an agent leaves out for none, and a proxy that was not measured for nothing', () => {
+    const { read } = METRIC_RULES.proxy_loss_over_pct;
+    const proxy = { used: true, address: 'px:3128' };
+    assert.deepEqual(
+      [
+        { ...proxy, sent: 10, received: 7, loss_pct: 30 },
+        { ...proxy, sent: 10, received: 10 },
+        proxy,
+        { ...proxy, used: false, sent: 10, loss_pct: 30 },
+      ].map((p) => read({ proxy: p })),
+      [30, 0, null, null],
+    );
+    assert.equal(read({}), null);
   });
 
   it('every kind is a rule you can create, and reads the right number', async () => {
@@ -97,19 +106,19 @@ describe('alert rules on proxy, jitter and clock numbers', () => {
         avg_ms: 5,
       },
     });
-    await eval_(await run(proxy(30)));
+    await look(await run(proxy(30)));
     assert.equal(sent.length, 0, 'one bad run of two is not enough');
-    await eval_(await run(proxy(40)));
+    await look(await run(proxy(40)));
     assert.equal(sent.length, 1);
     assert.match(sent[0].body, /FIRING/);
-    assert.match(sent[0].body, /packet loss to the proxy over 10% for 2 run/);
-    await eval_(await run(proxy(50)));
+    assert.match(sent[0].body, /packet loss to the proxy over 10% for 2 runs in a row/);
+    await look(await run(proxy(50)));
     assert.equal(sent.length, 1, 'still firing: no second message');
-    await eval_(await run(proxy(0)));
+    await look(await run(proxy(0)));
     assert.equal(sent.length, 2);
     assert.match(sent[1].body, /RESOLVED/);
-    await eval_(await run({ proxy: { used: false } }));
-    await eval_(await run({ proxy: { used: false } }));
+    await look(await run({ proxy: { used: false } }));
+    await look(await run({ proxy: { used: false } }));
     assert.equal(sent.length, 2, 'no proxy, no alert');
   });
 
@@ -120,10 +129,10 @@ describe('alert rules on proxy, jitter and clock numbers', () => {
     await ctx.db.query('DELETE FROM alert_state');
     await rule('ntp_offset_over_ms', 50);
     await rule('jitter_over_ms', 20);
-    await eval_(await run({ offset_ms: -120 }));
+    await look(await run({ offset_ms: -120 }));
     assert.equal(sent.length, 1);
     assert.match(sent[0].body, /ntp_offset_over_ms/);
-    await eval_(await run({ jitter_ms: 35, offset_ms: 1 })); // the clock is fine again (resolves) and the jitter is too high (fires)
+    await look(await run({ jitter_ms: 35, offset_ms: 1 })); // the clock is fine again (resolves) and the jitter is too high (fires)
     assert.equal(sent.length, 3);
     assert.ok(sent.some((s) => /RESOLVED/.test(s.body) && /ntp_offset_over_ms/.test(s.body)));
     assert.ok(sent.some((s) => /FIRING/.test(s.body) && /jitter_over_ms/.test(s.body)));

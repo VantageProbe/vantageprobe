@@ -184,11 +184,9 @@ func TestThePathBesideACheckCarriesTheRoutesItFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("MTR_BIN", bin)
-	pathMu.Lock()
-	pathCache = map[string]cachedPath{}
-	pathMu.Unlock()
+	forgetPaths()
 	c := Check{Type: "http", Target: "https://app.example/", Config: map[string]any{"network_path": true, "proxy": "direct"}}
-	out := startNetworkPath(c)(runOutput{Result: Result{Status: "passed", Data: mustJSON(map[string]any{"status_code": 200})}})
+	out := withNetworkPath(c, runOutput{Result: Result{Status: "passed", Data: mustJSON(map[string]any{"status_code": 200})}})
 	var data struct {
 		Hops      []Hop      `json:"hops"`
 		Multipath *MultiPath `json:"multipath"`
@@ -197,7 +195,7 @@ func TestThePathBesideACheckCarriesTheRoutesItFound(t *testing.T) {
 		t.Fatalf("a web check's path shows its routes: %s (%v)", out.Result.Data, err)
 	}
 	// the next run reuses the measurement, routes included
-	out = startNetworkPath(c)(runOutput{Result: Result{Status: "passed", Data: mustJSON(map[string]any{})}})
+	out = withNetworkPath(c, runOutput{Result: Result{Status: "passed", Data: mustJSON(map[string]any{})}})
 	if !strings.Contains(string(out.Result.Data), `"multipath"`) {
 		t.Fatalf("a reused path keeps its routes: %s", out.Result.Data)
 	}

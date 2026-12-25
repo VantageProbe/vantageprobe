@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -41,6 +40,28 @@ type proxyStats struct {
 	Hops     []Hop   `json:"hops,omitempty"`
 	PathNote string  `json:"path_note,omitempty"`
 	Note     string  `json:"note,omitempty"` // when only some of the run's requests used the proxy: which did and which did not
+}
+
+// MarshalJSON leaves out what was not measured, but not what was measured and is 0: no loss is the best of answers.
+func (s proxyStats) MarshalJSON() ([]byte, error) {
+	type plain proxyStats
+	out := struct {
+		plain
+		Received *int     `json:"received,omitempty"`
+		LossPct  *float64 `json:"loss_pct,omitempty"`
+		AvgMs    *float64 `json:"avg_ms,omitempty"`
+		JitterMs *float64 `json:"jitter_ms,omitempty"`
+	}{plain: plain(s)}
+	if s.Sent > 0 {
+		out.Received, out.LossPct = &s.Received, &s.LossPct
+	}
+	if s.Received > 0 {
+		out.AvgMs = &s.AvgMs
+	}
+	if s.Received > 1 {
+		out.JitterMs = &s.JitterMs
+	}
+	return json.Marshal(out)
 }
 
 // effectiveProxy is the proxy a web check will actually use for its target: the check's own choice,
@@ -155,74 +176,83 @@ func probeProxy(ctx context.Context, addr string, n int, gap time.Duration, dial
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
 
-// withProxyMetrics adds a "proxy" section to a finished check's data. It is automatic: when the check goes through a proxy (the check's own, or
-// the agent's), the network to it is measured and its path traced; when it does not, there is no section and nothing to turn on. It can be
-// turned off with proxy_metrics=false. A measurement is reused for a few minutes (see pathcache.go), and a failing run measures afresh.
-func withProxyMetrics(c Check, out runOutput) runOutput {
-	if c.Type != "http" && c.Type != "api" && c.Type != "browser" || !cfgBool(c.Config, "proxy_metrics", true) {
-		return out
+// measuresProxy is whether the network to a check's proxy is measured, when it goes through one. It is, unless proxy_metrics=false.
+func measuresProxy(c Check) bool {
+	return (c.Type == "http" || c.Type == "api" || c.Type == "browser") && cfgBool(c.Config, "proxy_metrics", true)
+}
+
+// proxies are the proxies measured lately, by address.
+var proxies keeper[proxyStats]
+
+// proxyRun is what a run says about its proxy.
+type proxyRun struct {
+	addr, note string
+	stats      *measurement[proxyStats] // nil when there is no proxy
+	path       *measurement[foundPath]  // nil when it is not wanted (proxy_path=false)
+}
+
+// askProxy asks for the measurements of a proxy.
+func (n *runNetwork) askProxy(u *url.URL, window time.Duration) *proxyRun {
+	c, addr := n.c, proxyHostPort(u)
+	p := &proxyRun{addr: addr}
+	p.stats = proxies.get(addr, window, func() (proxyStats, bool) {
+		probes := clampInt(cfgInt(c.Config, "proxy_probes", 10), 3, 30)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // its own budget: the check may have used up its own
+		defer cancel()
+		return probeProxy(ctx, addr, probes, 150*time.Millisecond, tcpDial(time.Duration(clampInt(cfgInt(c.Config, "proxy_probe_timeout_ms", 900), 100, 5000))*time.Millisecond)), true
+	})
+	if cfgBool(c.Config, "proxy_path", true) {
+		p.path = pathToProxy(c, u, window)
 	}
-	data := map[string]any{}
-	if len(out.Result.Data) > 0 {
-		_ = json.Unmarshal(out.Result.Data, &data)
+	return p
+}
+
+// proxySection asks for what goes into the "proxy" section of a finished run's data. It is automatic: when the check went through a proxy (its
+// own, or the agent's), the network to it is measured and its path traced; when it did not, there is no section and nothing to turn on.
+func (n *runNetwork) proxySection(data map[string]any, window time.Duration) *proxyRun {
+	if !measuresProxy(n.c) {
+		return nil
 	}
-	u := effectiveProxy(c)
+	u := effectiveProxy(n.c)
 	// what the run did settles it: a redirect can lead to a host that goes through the proxy when the first address did not (or the other way round),
 	// so the proxy the requests really used is measured, and the answer here cannot disagree with the timings and the exchange of the same run
 	used, note := proxyOfRun(data)
 	if used != "" && (u == nil || proxyHostPort(u) != used) {
 		u = &url.URL{Scheme: "http", Host: used}
 	}
-	if u == nil && !cfgBool(c.Config, "proxy_metrics", false) {
-		return out // no proxy in effect and nobody asked by name: nothing to measure, nothing to say
+	switch {
+	case u != nil:
+		p := n.askProxy(u, window)
+		p.note = note
+		return p
+	case cfgBool(n.c.Config, "proxy_metrics", false):
+		return &proxyRun{note: note}
 	}
-	var st proxyStats
-	now := time.Now()
-	fresh := out.Result.Status != "passed"
-	if u == nil {
-		st = proxyStats{Used: false, Reason: "no proxy is in effect for this check, so there is nothing to measure"}
-	} else {
-		addr := proxyHostPort(u)
-		st = cachedProxyStats(addr, pathReuse(c), fresh, now, func() proxyStats {
-			n := clampInt(cfgInt(c.Config, "proxy_probes", 10), 3, 30)
-			pctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // its own budget: the check may have used up its own
-			defer cancel()
-			return probeProxy(pctx, addr, n, 150*time.Millisecond, tcpDial(time.Duration(clampInt(cfgInt(c.Config, "proxy_probe_timeout_ms", 900), 100, 5000))*time.Millisecond))
-		})
-		if st.Used && cfgBool(c.Config, "proxy_path", true) {
-			st.Hops, st.PathNote, _, _ = pathFor("proxy|"+addr, pathReuse(c), fresh, now, func() ([]Hop, string, *MultiPath) {
-				h, n := proxyPath(u)
-				return h, n, nil
-			})
-		}
-	}
-	st.Note = note
-	data["proxy"] = st
-	out.Result.Data = mustJSON(data)
-	return out
+	return nil // no proxy in effect and nobody asked by name: nothing to measure, nothing to say
 }
 
-type cachedStats struct {
-	st proxyStats
-	at time.Time
+func (p *proxyRun) waits() (w []<-chan struct{}) {
+	if p.stats != nil {
+		w = append(w, p.stats.done)
+	}
+	if p.path != nil {
+		w = append(w, p.path.done)
+	}
+	return w
 }
 
-var (
-	proxyStatsMu    sync.Mutex
-	proxyStatsCache = map[string]cachedStats{}
-)
+func (p *proxyRun) ready() bool { return (&late{waits: p.waits()}).ready() }
 
-func cachedProxyStats(addr string, ttl time.Duration, fresh bool, now time.Time, measure func() proxyStats) proxyStats {
-	proxyStatsMu.Lock()
-	c, ok := proxyStatsCache[addr]
-	proxyStatsMu.Unlock()
-	if ok && !fresh && now.Sub(c.at) < ttl {
-		return c.st
+// section is what the run says, once all of it is there.
+func (p *proxyRun) section() proxyStats {
+	if p.stats == nil {
+		return proxyStats{Reason: "no proxy is in effect for this check, so there is nothing to measure", Note: p.note}
 	}
-	st := measure()
-	proxyStatsMu.Lock()
-	proxyStatsCache[addr] = cachedStats{st: st, at: now}
-	proxyStatsMu.Unlock()
+	st := p.stats.val
+	if p.path != nil {
+		st.Hops, st.PathNote = p.path.val.hops, p.path.val.note
+	}
+	st.Note = p.note
 	return st
 }
 

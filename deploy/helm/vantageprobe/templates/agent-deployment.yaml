@@ -74,6 +74,8 @@ spec:
               value: controlplane
             - name: BROWSER_SANDBOX
               value: {{ $d.browserSandbox | quote }}
+            - name: TEST_ISOLATION
+              value: {{ $d.testIsolation | quote }}
             {{- with $d.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

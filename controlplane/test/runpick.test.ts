@@ -89,9 +89,10 @@ describe('a run is picked on the check page, in place', () => {
   it('shows the run that was asked for: its steps, its error and the way back to the latest', async () => {
     const page = (await get(`/checks/${id}?run=${second}`)).body;
     assert.match(page, /unexpected HTTP status 500/);
-    assertHas(page, '[data-runpart=runbar] a[data-pick]', /Back to the latest run/);
+    assertLacks(page, '[data-runpart=runbar] a[data-pick]'); // it is the latest
     assertHas(page, '[data-runpart=steps]', /orders/);
     const old = (await get(`/checks/${id}?run=${first}`)).body;
+    assertHas(old, '[data-runpart=runbar] a[data-pick]', /Back to the latest run/);
     assert.ok(
       !/class="err">[^<]*unexpected HTTP status 500/.test(old.split('data-runpart="details"')[0]),
       'the older run passed, so its error is not shown',

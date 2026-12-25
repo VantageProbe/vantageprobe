@@ -14,6 +14,7 @@ import type {
 } from './pages.checks';
 import { isUuid } from './checkform';
 import type { UiKit } from './uikit';
+import { ALERT_PLACE } from './systemagent';
 
 export function registerOverviewRoutes(k: UiKit): void {
   const { ui, db, page, U, runsOf, history, history24 } = k;
@@ -31,7 +32,7 @@ export function registerOverviewRoutes(k: UiKit): void {
       wide
         ? Promise.resolve({ rows: [] as OverviewCell[] })
         : db.query<OverviewCell>(
-            `SELECT r.uid, r.check_id, c.name, c.type, r.agent_name, r.agent_site AS site, r.status, r.duration_ms, extract(epoch from now() - r.ts) AS age
+            `SELECT r.uid, r.check_id, c.name, c.type, r.agent_name, r.agent_site AS site, r.status, r.duration_ms, r.ts
                 FROM run_latest r JOIN checks c ON c.id = r.check_id WHERE c.org_id = $1 ORDER BY r.check_id, r.agent_uuid`,
             [org],
           ),
@@ -50,7 +51,7 @@ export function registerOverviewRoutes(k: UiKit): void {
         [org],
       ),
       db.query<FiringAlert>(
-        `SELECT r.name AS rule, c.name AS check, (CASE WHEN a.system THEN (CASE WHEN c.type = 'heartbeat' THEN 'heartbeat' ELSE 'several locations' END) ELSE a.name END) AS agent, s.since FROM alert_state s
+        `SELECT r.name AS rule, c.name AS check, ${ALERT_PLACE} AS agent, s.since FROM alert_state s
                 JOIN alert_rules r ON r.id = s.rule_id JOIN checks c ON c.id = s.check_id JOIN agents a ON a.id = s.agent_id
                 WHERE s.state = 'firing' AND c.org_id = $1 ORDER BY s.since`,
         [org],

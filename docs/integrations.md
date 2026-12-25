@@ -104,7 +104,7 @@ Every point and span carries `vantageprobe.check`, `vantageprobe.check.name`, `v
 | Metric (gauge) | `vantageprobe.check.network.loss` (%), `.network.jitter` (ms), `.network.hops` | The network path |
 | Metric (gauge) | `vantageprobe.check.proxy.loss` (%), `.proxy.latency` (ms), `.proxy.jitter` (ms) | The proxy, when the run went through one |
 | Metric (gauge) | `vantageprobe.check.page.lcp`, `.fcp`, `.ttfb`, `.inp` (ms), `.cls` | Web Vitals of the slowest page |
-| Span | `check <slug>`, status error on failure | The run, with `vantageprobe.run`, the request count and the path's loss and hops |
+| Span | `check <slug>`, status error on failure | The run, with `vantageprobe.run`, the request count and, when the path was known as the run ended, its loss and hops (a path that arrives later is in the metrics) |
 | Span, child of the run | The step or phase name | Each step of a browser test at the time it ran, or each phase (DNS, connect, TLS, wait, download) one after another; the step that was running when a run broke is marked as the error |
 | Span, child of its step | `GET shop.example.com` | Each request the run made (up to 300 per run): `http.request.method`, `url.full` without its query string, `server.address`, `http.response.status_code`, and its DNS, connect, TLS, wait and download times |
 

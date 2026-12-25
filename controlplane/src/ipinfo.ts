@@ -81,6 +81,23 @@ async function lookupOnline(ip: string, resolver: DnsLike, withRdns: boolean): P
 }
 
 /**
+ * Who the addresses in each of these lists belong to. One that is in several of them is looked up once. A list can do without the names
+ * reverse DNS gives.
+ */
+export async function namesOn(
+  db: Db,
+  resolver: DnsLike,
+  lists: { ips: string[]; reverse: boolean }[],
+): Promise<Map<string, IpInfo>[]> {
+  const names = async (reverse: boolean): Promise<Map<string, IpInfo>> => {
+    const ips = lists.flatMap((l) => (l.reverse === reverse ? l.ips : []));
+    return ips.length ? enrichIps(db, ips, resolver, undefined, reverse) : new Map();
+  };
+  const [named, unnamed] = await Promise.all([names(true), names(false)]);
+  return lists.map((l) => (l.reverse ? named : unnamed));
+}
+
+/**
  * Labels IPs with ASN, owner and reverse DNS. Results are cached in Postgres for a week.
  * Whole call is bounded by timeoutMs so a slow resolver never delays result ingestion. With `withRdns` false no reverse lookups are made and
  * none of the names it has cached are returned.

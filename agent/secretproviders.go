@@ -196,6 +196,9 @@ func scrubOutput(out runOutput, vals map[string]string) runOutput {
 		}
 		r.Steps = steps
 	}
+	if r.late != nil {
+		r.late.clean = raw
+	}
 	return out
 }
 

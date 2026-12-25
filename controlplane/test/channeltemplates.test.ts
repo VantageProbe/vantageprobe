@@ -520,13 +520,10 @@ describe('alert channels with templates, end to end', () => {
     hits.length = 0;
     await runCheck(ctx, 'shop', { status: 'failed', error: 'refused' });
     const sent = hits.filter((x) => x.url === 'https://gw.test/send');
-    assert.deepEqual(
-      sent.map((x) => JSON.parse(x.body)),
-      [
-        { to: '+15551234567', text: 'FIRING shop: refused' },
-        { to: '+4915112345678', text: 'FIRING shop: refused' },
-      ],
-    );
+    assert.deepEqual(sent.map((x) => x.body).sort(), [
+      '{"to":"+15551234567","text":"FIRING shop: refused"}',
+      '{"to":"+4915112345678","text":"FIRING shop: refused"}',
+    ]);
     assert.ok(sent.every((x) => x.headers.authorization === 'Bearer gw-secret'));
     await runCheck(ctx, 'shop');
     const cfg = (await get('/alerts')).body;
@@ -674,6 +671,7 @@ describe('alert channels with templates, end to end', () => {
     assert.deepEqual(Object.keys(j).sort(), [
       'agent',
       'check',
+      'dedup',
       'message',
       'reminder',
       'rule',

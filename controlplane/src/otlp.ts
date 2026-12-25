@@ -20,31 +20,45 @@ import {
  * oldest are dropped if the collector stays away.
  */
 
-export interface OtlpRun {
-  ts: Date;
-  durationMs: number;
-  status: 'passed' | 'failed';
-  error?: string | null;
+/** What everything exported about a run is labelled with. */
+export interface OtlpLabels {
   check: string;
   checkName: string;
   type: string;
   team: string;
   agent: string;
   site: string;
-  steps?: Record<string, number>;
-  traceId?: string | null;
-  uid: string;
-  proxy?: { loss_pct?: number; avg_ms?: number; jitter_ms?: number } | null;
   group?: string;
   tags?: string[];
   provider?: string;
   region?: string;
+}
+
+/** What a run measured of the network. */
+export interface OtlpNetwork extends OtlpLabels {
+  ts: Date;
+  /** The path to the destination. */
+  net?: { loss_pct?: number | null; jitter_ms?: number | null; hops?: number | null } | null;
+  /** The way to the proxy, when it was measured. */
+  proxy?: { loss_pct?: number; avg_ms?: number; jitter_ms?: number } | null;
+}
+
+/** The network path of a run that was exported before the path was there. */
+export interface OtlpPath extends OtlpNetwork {
+  pathOnly: true;
+}
+
+export interface OtlpRun extends OtlpNetwork {
+  durationMs: number;
+  status: 'passed' | 'failed';
+  error?: string | null;
+  steps?: Record<string, number>;
+  traceId?: string | null;
+  uid: string;
   /** When each step of a browser run began, from the start of the run. */
   stepSpans?: Array<{ step: string; startMs: number; ms: number }>;
   /** The requests the run made (a browser run's network log, or an API check's calls). */
   requests?: OtlpRequest[];
-  /** Network path measures of the run. */
-  net?: { loss_pct?: number | null; jitter_ms?: number | null; hops?: number | null } | null;
   /** The slowest page's Web Vitals, in milliseconds (CLS is a score). */
   vitals?: {
     lcp?: number | null;
@@ -84,6 +98,9 @@ export interface OtlpRequest {
 /** Most requests one run's trace carries: a page can make thousands, and a trace backend wants spans, not a log. */
 export const MAX_REQUEST_SPANS = 300;
 
+type Item = OtlpRun | OtlpPath;
+const isRun = (r: Item): r is OtlpRun => !('pathOnly' in r);
+
 type Fetch = (
   url: string,
   init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
@@ -107,7 +124,7 @@ const bareUrl = (u: string): string => {
 const nanos = (d: number) => String(BigInt(Math.round(d)) * 1_000_000n);
 
 export class OtlpExporter {
-  private runs: OtlpRun[] = [];
+  private runs: Item[] = [];
   private timer: NodeJS.Timeout | null = null;
   private flushing: Promise<void> | null = null;
   dropped = 0;
@@ -137,7 +154,7 @@ export class OtlpExporter {
     return this.runs.length + (this.retry?.runs.length ?? 0);
   }
 
-  record(r: OtlpRun): void {
+  record(r: Item): void {
     this.runs.push(r);
     if (this.runs.length > this.max) {
       this.runs.splice(0, this.runs.length - this.max);
@@ -154,7 +171,7 @@ export class OtlpExporter {
       ],
     };
   }
-  private attrs(r: OtlpRun): Attr[] {
+  private attrs(r: OtlpLabels): Attr[] {
     return [
       str('vantageprobe.check', r.check),
       str('vantageprobe.check.name', r.checkName),
@@ -169,7 +186,8 @@ export class OtlpExporter {
     ];
   }
 
-  metricsPayload(runs: OtlpRun[]) {
+  metricsPayload(items: Item[]) {
+    const runs = items.filter(isRun);
     const gauge = (name: string, unit: string, pts: { a: Attr[]; t: Date; v: number }[]) => ({
       name,
       unit,
@@ -181,6 +199,19 @@ export class OtlpExporter {
         })),
       },
     });
+    /** One point for each that has the number; nothing when none has. */
+    const measured = <T extends Item>(
+      name: string,
+      unit: string,
+      of: T[],
+      get: (r: T) => number | null | undefined,
+    ) => {
+      const pts = of.flatMap((r) => {
+        const v = get(r);
+        return fin(v) ? [{ a: this.attrs(r), t: r.ts, v }] : [];
+      });
+      return pts.length ? [gauge(name, unit, pts)] : [];
+    };
     const stepPts = runs.flatMap((r) =>
       Object.entries(r.steps ?? {})
         .filter(([k]) => k.toUpperCase() !== 'TOTAL')
@@ -194,87 +225,72 @@ export class OtlpExporter {
             {
               scope: { name: 'vantageprobe' },
               metrics: [
-                gauge(
-                  'vantageprobe.check.duration',
-                  'ms',
-                  runs.map((r) => ({ a: this.attrs(r), t: r.ts, v: r.durationMs })),
+                ...measured('vantageprobe.check.duration', 'ms', runs, (r) => r.durationMs),
+                ...measured('vantageprobe.check.success', '1', runs, (r) =>
+                  r.status === 'passed' ? 1 : 0,
                 ),
-                gauge(
-                  'vantageprobe.check.success',
-                  '1',
-                  runs.map((r) => ({
-                    a: this.attrs(r),
-                    t: r.ts,
-                    v: r.status === 'passed' ? 1 : 0,
-                  })),
-                ),
-                {
-                  // One point per run, delta temporality: a backend adds them into true percentiles over any window.
-                  name: 'vantageprobe.check.run.duration',
-                  unit: 'ms',
-                  histogram: {
-                    aggregationTemporality: 1,
-                    dataPoints: runs
-                      .filter((r) => fin(r.durationMs) && r.durationMs >= 0)
-                      .map((r) => ({
-                        attributes: this.attrs(r),
-                        startTimeUnixNano: nanos(r.ts.getTime()),
-                        timeUnixNano: nanos(r.ts.getTime() + r.durationMs),
-                        count: '1',
-                        sum: r.durationMs,
-                        min: r.durationMs,
-                        max: r.durationMs,
-                        explicitBounds: [...METRIC_BOUNDS_MS],
-                        bucketCounts: [
-                          ...bucketsFor(r.durationMs),
-                          r.durationMs > METRIC_BOUNDS_MS[METRIC_BOUNDS_MS.length - 1] ? 1 : 0,
-                        ].map(String),
-                      })),
-                  },
-                },
+                ...(runs.length
+                  ? [
+                      {
+                        // One point per run, delta temporality: a backend adds them into true percentiles over any window.
+                        name: 'vantageprobe.check.run.duration',
+                        unit: 'ms',
+                        histogram: {
+                          aggregationTemporality: 1,
+                          dataPoints: runs
+                            .filter((r) => fin(r.durationMs) && r.durationMs >= 0)
+                            .map((r) => ({
+                              attributes: this.attrs(r),
+                              startTimeUnixNano: nanos(r.ts.getTime()),
+                              timeUnixNano: nanos(r.ts.getTime() + r.durationMs),
+                              count: '1',
+                              sum: r.durationMs,
+                              min: r.durationMs,
+                              max: r.durationMs,
+                              explicitBounds: [...METRIC_BOUNDS_MS],
+                              bucketCounts: [
+                                ...bucketsFor(r.durationMs),
+                                r.durationMs > METRIC_BOUNDS_MS[METRIC_BOUNDS_MS.length - 1]
+                                  ? 1
+                                  : 0,
+                              ].map(String),
+                            })),
+                        },
+                      },
+                    ]
+                  : []),
                 ...(stepPts.length
                   ? [gauge('vantageprobe.check.step.duration', 'ms', stepPts)]
                   : []),
-                ...(
-                  [
-                    ['vantageprobe.check.network.loss', '%', (r: OtlpRun) => r.net?.loss_pct],
-                    ['vantageprobe.check.network.jitter', 'ms', (r: OtlpRun) => r.net?.jitter_ms],
-                    ['vantageprobe.check.network.hops', '1', (r: OtlpRun) => r.net?.hops],
-                    ['vantageprobe.check.page.lcp', 'ms', (r: OtlpRun) => r.vitals?.lcp],
-                    ['vantageprobe.check.page.fcp', 'ms', (r: OtlpRun) => r.vitals?.fcp],
-                    ['vantageprobe.check.page.ttfb', 'ms', (r: OtlpRun) => r.vitals?.ttfb],
-                    ['vantageprobe.check.page.inp', 'ms', (r: OtlpRun) => r.vitals?.inp],
-                    ['vantageprobe.check.page.cls', '1', (r: OtlpRun) => r.vitals?.cls],
-                  ] as const
-                ).flatMap(([name, unit, get]) => {
-                  const pts = runs
-                    .map((r) => [r, get(r)] as const)
-                    .filter((x): x is readonly [OtlpRun, number] => fin(x[1]))
-                    .map(([r, v]) => ({ a: this.attrs(r), t: r.ts, v }));
-                  return pts.length ? [gauge(name, unit, pts)] : [];
-                }),
-                ...(['loss_pct', 'avg_ms', 'jitter_ms'] as const).flatMap((k) => {
-                  const pts = runs
-                    .filter(
-                      (r) =>
-                        (r.proxy && typeof r.proxy[k] === 'number') ||
-                        (r.proxy && k === 'loss_pct'),
-                    )
-                    .map((r) => ({ a: this.attrs(r), t: r.ts, v: Number(r.proxy![k] ?? 0) }));
-                  return pts.length
-                    ? [
-                        gauge(
-                          k === 'loss_pct'
-                            ? 'vantageprobe.check.proxy.loss'
-                            : k === 'avg_ms'
-                              ? 'vantageprobe.check.proxy.latency'
-                              : 'vantageprobe.check.proxy.jitter',
-                          k === 'loss_pct' ? '%' : 'ms',
-                          pts,
-                        ),
-                      ]
-                    : [];
-                }),
+                ...measured('vantageprobe.check.network.loss', '%', items, (r) => r.net?.loss_pct),
+                ...measured(
+                  'vantageprobe.check.network.jitter',
+                  'ms',
+                  items,
+                  (r) => r.net?.jitter_ms,
+                ),
+                ...measured('vantageprobe.check.network.hops', '1', items, (r) => r.net?.hops),
+                ...measured('vantageprobe.check.page.lcp', 'ms', runs, (r) => r.vitals?.lcp),
+                ...measured('vantageprobe.check.page.fcp', 'ms', runs, (r) => r.vitals?.fcp),
+                ...measured('vantageprobe.check.page.ttfb', 'ms', runs, (r) => r.vitals?.ttfb),
+                ...measured('vantageprobe.check.page.inp', 'ms', runs, (r) => r.vitals?.inp),
+                ...measured('vantageprobe.check.page.cls', '1', runs, (r) => r.vitals?.cls),
+                // (agents before the current one leave a loss of nothing out)
+                ...measured('vantageprobe.check.proxy.loss', '%', items, (r) =>
+                  r.proxy ? (r.proxy.loss_pct ?? 0) : null,
+                ),
+                ...measured(
+                  'vantageprobe.check.proxy.latency',
+                  'ms',
+                  items,
+                  (r) => r.proxy?.avg_ms,
+                ),
+                ...measured(
+                  'vantageprobe.check.proxy.jitter',
+                  'ms',
+                  items,
+                  (r) => r.proxy?.jitter_ms,
+                ),
               ],
             },
           ],
@@ -283,13 +299,16 @@ export class OtlpExporter {
     };
   }
 
-  tracesPayload(runs: OtlpRun[]) {
+  tracesPayload(items: Item[]) {
     return {
       resourceSpans: [
         {
           resource: this.resource(),
           scopeSpans: [
-            { scope: { name: 'vantageprobe' }, spans: runs.flatMap((r) => this.spansOf(r)) },
+            {
+              scope: { name: 'vantageprobe' },
+              spans: items.filter(isRun).flatMap((r) => this.spansOf(r)),
+            },
           ],
         },
       ],
@@ -423,17 +442,17 @@ export class OtlpExporter {
   }
 
   private off = new Set<string>(); // signals the backend does not accept (a traces-only backend such as Jaeger): not sent again
-  private retry: { runs: OtlpRun[]; metricsDone: boolean; tracesDone: boolean } | null = null;
+  private retry: { runs: Item[]; metricsDone: boolean; tracesDone: boolean } | null = null;
 
   /** Sends what is buffered. Each signal is sent on its own: one that succeeded is never sent twice, one that failed is retried. */
   flush(): Promise<void> {
     if (this.flushing) return this.flushing;
     if (!this.retry && !this.runs.length) return Promise.resolve();
-    const job = this.retry ?? {
-      runs: this.runs.splice(0, 500),
-      metricsDone: false,
-      tracesDone: false,
-    };
+    let job = this.retry;
+    if (!job) {
+      const runs = this.runs.splice(0, 500);
+      job = { runs, metricsDone: false, tracesDone: !runs.some(isRun) };
+    }
     this.retry = null;
     this.flushing = (async () => {
       const send = async (

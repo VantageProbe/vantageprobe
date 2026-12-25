@@ -588,6 +588,8 @@ export function checkDetailPage(
     settings?: Raw;
     /** The page was opened on one particular run (a link to a run), not on whoever reported last. */
     opened?: boolean;
+    /** The run shown is the last one of its agent. */
+    newest?: boolean;
     /** What an action that came back here (accepting a picture as the baseline) has to say. */
     flash?: { ok?: string; err?: string };
     /** The team's agents for Run with options. */
@@ -619,9 +621,11 @@ export function checkDetailPage(
     html`<button type="button" role="tab" data-tab="${id}">${label}${count === undefined ? '' : html` <span class="n">${count}</span>`}</button>`;
   const showNet = !!sel && (hasNetwork(sel, sel.run) || PATH_TYPES.includes(c.type));
   const hasNet = !!sel && hasNetwork(sel, sel.run); // every type that has a path shows it in the same place
-  // Picking a run keeps you on this page: the run's own time, steps and details are swapped in place (public/runpick.js).
-  const picks = c.type !== 'browser' && c.type !== 'heartbeat';
-  const hasRunPage = c.type !== 'heartbeat'; // a heartbeat's runs are pings: there is nothing more to open
+  // Picking a run keeps you on this page: the run's own time, steps and details are swapped in place (public/runpick.js). A heartbeat's runs are
+  // pings: there is nothing more to open.
+  const picks = c.type !== 'heartbeat';
+  // what went wrong and why stands under the run bar; for a browser run it is among its details, with the pictures
+  const explains = picks && c.type !== 'browser';
   const pickUrl = (uid: string) => `/checks/${c.id}?run=${encodeURIComponent(uid)}#transaction`;
   // One page per check: the chart carries every measure (the transaction, its steps and the network ones) behind one choice, and what a run shows
   // (its timing, its exchange, its path) comes beneath it, so nothing is shown twice and nothing hides behind a tab.
@@ -651,17 +655,11 @@ export function checkDetailPage(
       ${(d.agents?.length ?? 0) > 1 ? html`<span class="mut" id="runfrom" title="The score, steps, requests and screenshots below come from this agent's run. The numbers and the chart cover every agent.">Run shown from</span><div class="seg" role="group" aria-labelledby="runfrom">${d.agents!.map((a) => html`<a data-keephash href="/checks/${c.id}?agent=${encodeURIComponent(a)}" class="${[a === agent ? 'on' : '', latestOf.get(a) === 'failed' ? 'failing' : ''].join(' ').trim()}" title="${`Show ${a}'s latest run below${latestOf.has(a) ? ` (it ${latestOf.get(a)})` : ''}`}">${d.agentHue?.[a] ? html`<i class="aswatch" style="background:${d.agentHue[a]}" aria-hidden="true"></i>` : latestOf.has(a) ? dot(latestOf.get(a) === 'passed' ? 'ok' : 'bad') : ''}${a}${latestOf.get(a) === 'failed' ? html`<span class="sr-only"> (latest run failed)</span>` : ''}${d.alerting?.includes(a) ? html`<span class="badge bad" title="An alert is firing for this agent">Alerting</span>` : ''}</a>`)}</div>` : html`<span class="mut">Run shown from</span><b>${agent ?? 'no runs yet'}</b>`}
       ${
         sel
-          ? html`<span class="mut">${d.opened ? 'Run' : 'Latest run'}</span>${when(sel.run.ts)}${badge(sel.run.status)}${picks && sel.run.check_version ? html`<a class="chip" href="#history" title="The version of the check's settings this run used">check v${sel.run.check_version}</a>` : ''}<a class="btn sm cmp-link" href="/runs/${encodeURIComponent(sel.run.uid)}/compare" title="Set this run beside another run of the check and see every difference">${sel.run.status === 'passed' ? 'Compare…' : 'Compare with last good run'}</a>${
-              c.type === 'browser'
-                ? d.opened
-                  ? html`<a href="/checks/${c.id}?agent=${encodeURIComponent(sel.run.agent_id ?? '')}#transaction" class="right">Back to the latest run</a>`
-                  : ''
-                : html`${d.opened ? html`<a href="/checks/${c.id}?agent=${encodeURIComponent(sel.run.agent_id ?? '')}#transaction" class="btn sm right" data-pick>Back to the latest run</a>` : ''}${c.type === 'http' || c.type === 'api' ? '' : html`<a href="/runs/${sel.run.uid}" class="btn sm right">Full run page</a>`}`
-            }`
+          ? html`<span class="mut">${d.opened && !d.newest ? 'Run' : 'Latest run'}</span>${when(sel.run.ts)}${badge(sel.run.status)}${explains && sel.run.check_version ? html`<a class="chip" href="#history" title="The version of the check's settings this run used">check v${sel.run.check_version}</a>` : ''}<a class="btn sm cmp-link" href="/runs/${encodeURIComponent(sel.run.uid)}/compare" title="Set this run beside another run of the check and see every difference">${sel.run.status === 'passed' ? 'Compare…' : 'Compare with last good run'}</a>${d.opened && !d.newest ? html`<a href="/checks/${c.id}?agent=${encodeURIComponent(sel.run.agent_id ?? '')}#transaction" class="btn sm right" data-pick>Back to the latest run</a>` : ''}${c.type === 'http' || c.type === 'api' || c.type === 'browser' ? '' : html`<a href="/runs/${sel.run.uid}" class="btn sm right">Full run page</a>`}`
           : ''
       }</div>${(d.agents?.length ?? 0) > 1 && sel ? html`<p class="runbar-note mut small">Below: the run from <b>${agent}</b>. The numbers and the chart cover all ${d.agents!.length} agents; on the chart, click an agent's name to hide or show its line.</p>` : ''}</div>
       ${
-        sel && picks
+        sel && explains
           ? html`${sel.story ? '' : runError(sel.run.error, sel.run.extra?.data?.failed_phase)}${sel.why && !sel.story ? html`<div class="note" role="status"><b>What this points at.</b> ${sel.why}</div>` : ''}${(() => {
               const dg = diagnose(
                 sel.run.extra?.data,
@@ -732,7 +730,7 @@ export function checkDetailPage(
     <section class="csec" id="chart" data-section="chart">
       ${
         !hasSteps
-          ? html`<h2>${c.type === 'traceroute' ? 'End-to-end latency' : 'Response time'}</h2>${d.overview && d.rangeSpec ? rangedLatency(String(d.check.id), d.overview, d.rangeSpec, d.bands ?? [], d.events ?? [], { select: hasRunPage, limits: d.limits }) : html`<div class="card">${latencyChart(d.runs, d.bands ?? [], String(d.check.id), d.events ?? [])}</div>`}`
+          ? html`<h2>${c.type === 'traceroute' ? 'End-to-end latency' : 'Response time'}</h2>${d.overview && d.rangeSpec ? rangedLatency(String(d.check.id), d.overview, d.rangeSpec, d.bands ?? [], d.events ?? [], { select: picks, limits: d.limits }) : html`<div class="card">${latencyChart(d.runs, d.bands ?? [], String(d.check.id), d.events ?? [])}</div>`}`
           : html`<h2>Performance</h2>
         <div class="txtop"><label for="txmetric">Measure</label><select id="txmetric" multiple size="6" data-picker data-pct-label="Share of runs" data-max="${MAX_METRICS}" aria-label="What the chart shows (choose several measures in the same unit to compare them)">
           ${
@@ -782,7 +780,7 @@ export function checkDetailPage(
         ? html`<section class="csec" id="transaction" data-section="transaction">
       ${
         c.type === 'browser'
-          ? html`<div class="txview" data-check="${c.id}" data-agent="${agent ?? ''}" ${d.opened && sel ? html`data-uid="${sel.run.uid}"` : ''} data-chart="txchart">${sel ? html`<noscript>${waterfallCard(sel, sel.run)}</noscript>` : ''}</div>
+          ? html`<div class="txview" data-check="${c.id}" data-agent="${agent ?? ''}" data-uid="${sel?.run.uid ?? ''}" data-prev="${sel?.beside?.prev ?? ''}" data-next="${sel?.beside?.next ?? ''}">${sel ? html`<noscript>${waterfallCard(sel, sel.run)}</noscript>` : ''}</div>
         ${sel ? html`<div id="run-details" class="rundetails" data-check="${c.id}" data-uid="${sel.run.uid}">${runDetails({ run: sel.run, files: sel.files, perf: sel.perf, visual: sel.visual, why: sel.why, changes: sel.changes, story: sel.story, expectQuality: c.type === 'browser' && c.config?.quality !== false }, can(u, 'checks.edit'))}</div>` : ''}
         <div data-runpart="details">${detailsCard(c, sel?.run)}</div>`
           : html`<div data-runpart="steps">${
@@ -831,7 +829,7 @@ export function checkDetailPage(
 
     <div class="panel" data-panel="alerts">${d.alerts ? checkAlertsPanel(u, String(c.id), d.alerts) : ''}</div>
 
-    <div class="panel" data-panel="runs"><section class="csec" id="runs" data-section="runs">${picks ? html`<p class="mut" style="margin:0 0 8px">Click a run to open it in Performance${showNet ? ' and Network' : ''}.</p>` : ''}${runsTable(d.runs.slice(0, 100), false, picks ? pickUrl : hasRunPage ? undefined : () => '', 10)}</section>
+    <div class="panel" data-panel="runs"><section class="csec" id="runs" data-section="runs">${picks ? html`<p class="mut" style="margin:0 0 8px">Click a run to open it in Performance${showNet ? ' and Network' : ''}.</p>` : ''}${runsTable(d.runs.slice(0, 100), false, picks ? pickUrl : () => '', 10)}</section>
     </div>
     <div class="panel" data-panel="settings"><section class="csec" id="settings" data-section="settings">${checkSettings(
       c,
@@ -853,7 +851,7 @@ export function checkDetailPage(
       can(u, 'checks.edit'),
       c.environment_name,
     )}</section></div>
-    <div class="panel" data-panel="history"><section class="csec" id="history" data-section="history">${historyPanel(u, d.check, d.versions ?? [], d.current ?? null)}</section></div>
-    <script>${raw(PAGE_SCRIPT)}</script>`,
+    <div class="panel" data-panel="history"><section class="csec" id="history" data-section="history">${historyPanel(u, d.check, d.versions ?? [], d.current ?? null)}</section></div>`,
+    PAGE_SCRIPT,
   );
 }

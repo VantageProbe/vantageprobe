@@ -10,6 +10,9 @@ import { evidenceFor } from './evidence';
 import type { Db } from './db';
 import type { Input } from './views';
 import { BROWSER_SETTINGS, cleanSettings, PATH_TYPES, settingsProblem } from './browsersettings';
+import { isUuid } from './uuid';
+
+export { isUuid };
 
 export const TYPES = [
   'http',
@@ -48,8 +51,6 @@ export const slugify = (s: string) =>
     .slice(0, 60);
 export const asArray = (v: unknown): string[] =>
   v === undefined ? [] : Array.isArray(v) ? v.map(String) : [String(v)];
-export const isUuid = (s: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
 export class FormError extends Error {}
 

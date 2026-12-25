@@ -28,7 +28,8 @@ func TestSpoolIsPrivateToTheAgentUser(t *testing.T) {
 	if err := os.WriteFile(art, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a.spool(Result{JobID: 7}, art)
+	a.out.closed = true // so that it waits for the next time
+	a.deliver(t.Context(), Result{JobID: 7}, art)
 	files, _ := filepath.Glob(filepath.Join(dir, "*"))
 	if len(files) < 2 {
 		t.Fatalf("expected a result and an artifact in the spool, got %v", files)

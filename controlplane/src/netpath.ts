@@ -135,6 +135,8 @@ export function pathSignature(hops: Hop[]): string {
 }
 
 const MAX_FLOWS = 16;
+/** A packet cannot pass more routers than its time-to-live counts. */
+const MAX_HOPS = 255;
 const finite = (v: unknown, lo: number, hi: number): number => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : lo;
@@ -145,6 +147,39 @@ export function cleanName(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const n = raw.trim().replace(/\.$/, '');
   return n.length > 0 && n.length <= 253 && /^[A-Za-z0-9._-]+$/.test(n) ? n : undefined;
+}
+
+const num = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+const int = (v: unknown): number | undefined => {
+  const n = num(v);
+  return n === undefined ? undefined : Math.round(n);
+};
+
+/** The hops of a trace as an agent reported them. What is no hop is left out; a hop without a number has the one of its place in the list. */
+export function parseHops(raw: unknown): Hop[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, MAX_HOPS).flatMap((v: unknown, i) => {
+    if (!v || typeof v !== 'object') return [];
+    const h = v as Record<string, unknown>;
+    return [
+      {
+        hop: int(h.hop) ?? i + 1,
+        ip: typeof h.ip === 'string' && h.ip !== '' && h.ip !== '???' ? h.ip : null,
+        loss_pct: num(h.loss_pct) ?? 0,
+        sent: int(h.sent),
+        last_ms: num(h.last_ms),
+        avg_ms: num(h.avg_ms),
+        best_ms: num(h.best_ms),
+        worst_ms: num(h.worst_ms),
+        stdev_ms: num(h.stdev_ms),
+        jitter_ms: num(h.jitter_ms),
+        jitter_max_ms: num(h.jitter_max_ms),
+        rdns: cleanName(h.rdns) ?? null, // only kept for private addresses
+        alts: parseAlts(h.alts),
+      },
+    ];
+  });
 }
 
 /** Alternatives for one hop as an agent reported them, cleaned: strings are addresses, counts and numbers are bounded, at most MAX_FLOWS. */

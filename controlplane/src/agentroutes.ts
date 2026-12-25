@@ -67,7 +67,7 @@ export function registerAgentRoutes(k: UiKit): void {
   const agentRows = async (req: FastifyRequest, only?: string): Promise<AgentListRow[]> => {
     const rows = (
       await db.query<Omit<AgentListRow, 'warnings'>>(
-        `SELECT id, name, site, enabled, version, hostname, browser, extract(epoch from now() - last_seen) AS age,
+        `SELECT id, name, site, enabled, version, hostname, browser, last_seen, health_at,
       (enabled AND last_seen > now() - interval '90 seconds') AS online, provider, region, lat, lon, location_label, location_source, health, sysinfo, sysinfo_at, echo_port, COALESCE(NULLIF(echo_address, ''), seen_ip) AS echo_host FROM agents WHERE org_id = $1 AND NOT system AND ($2::uuid IS NULL OR id = $2::uuid) ORDER BY name`,
         [U(req).orgId, only ?? null],
       )

@@ -1,9 +1,7 @@
-import { outboundFetch } from './destinations';
+import { recordChange, sendSoon, type Lane, type Sender } from './alertoutbox';
+import { mapLimit } from './coalesce';
 import type { Config } from './config';
-import type { Db } from './db';
-import type { Mailer } from './mailer';
-import type { FetchLike } from './alerts';
-import { deliver, type ChannelKind } from './notify';
+import { asTeam, inTransaction, type Db } from './db';
 import {
   MEASURES,
   parseQuery,
@@ -15,6 +13,7 @@ import {
 } from './explore';
 import { widgetQuery } from './boards';
 import { fmtValue } from './explorepage';
+import { spanText } from './spantext';
 
 /**
  * Alerts on a measure and on a network. A measure alert asks an Explore question over the last few minutes and compares the
@@ -243,162 +242,120 @@ export function linkOf(
   return `${cfg.publicUrl}/explore?${a.query}&range=1h`;
 }
 
-interface Deps {
-  db: Db;
-  cfg: Config;
-  fetch?: unknown;
-  mail?: Mailer;
-}
+/** Alerts read at the same time. */
+const AT_ONCE = 4;
 
 /**
  * One pass: every enabled alert not looked at in the last 50 seconds is claimed (so two replicas never both evaluate it), read,
  * and compared with what is firing. Returns how many groups started or stopped firing.
  */
-export async function measureAlertTick(deps: Deps, now = new Date()): Promise<number> {
-  const { db } = deps;
-  const due = (
-    await db.query<MeasureAlert>(
-      `UPDATE measure_alerts SET last_eval = $1 WHERE enabled AND (last_eval IS NULL OR last_eval < $1::timestamptz - interval '50 seconds')
-       RETURNING *, threshold::float8 AS threshold`,
-      [now],
-    )
-  ).rows;
+export async function measureAlertTick(s: Sender, now = new Date()): Promise<number> {
+  const { rows: due } = await s.db.query<MeasureAlert>(
+    `UPDATE measure_alerts SET last_eval = $1 WHERE enabled AND (last_eval IS NULL OR last_eval < $1::timestamptz - interval '50 seconds')
+     RETURNING *, threshold::float8 AS threshold`,
+    [now],
+  );
   let changed = 0;
-  for (const a of due) {
-    let readings: Reading[];
-    try {
-      readings = await readingsOf(db, a, now);
-      if (a.last_error)
-        await db.query('UPDATE measure_alerts SET last_error = NULL WHERE id = $1', [a.id]);
-    } catch (e) {
-      await db.query('UPDATE measure_alerts SET last_error = $2 WHERE id = $1', [
-        a.id,
-        (e as Error).message.slice(0, 300),
-      ]);
-      continue;
-    }
-    const firing = new Map(
-      (
-        await db.query<{ key: string; label: string; value: number | null }>(
-          'SELECT key, label, value FROM measure_alert_state WHERE alert_id = $1',
-          [a.id],
-        )
-      ).rows.map((r) => [r.key, r]),
-    );
-    const over = readings.filter((r) => breaches(a, r.value));
-    const overKeys = new Set(over.map((r) => r.key));
-    for (const r of over) {
-      if (firing.has(r.key)) {
-        await db.query(
-          'UPDATE measure_alert_state SET value = $3, label = $4 WHERE alert_id = $1 AND key = $2',
-          [a.id, r.key, r.value, r.label],
-        );
-        continue;
+  await mapLimit(due, AT_ONCE, (a) =>
+    asTeam(a.org_id, async () => {
+      let error: string | null = null;
+      try {
+        changed += await judge(s, a, await readingsOf(s.db, a, now));
+      } catch (e) {
+        error = (e as Error).message.slice(0, 300);
       }
-      const ins = await db.query(
-        `INSERT INTO measure_alert_state (alert_id, org_id, key, label, value, since) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-        [a.id, a.org_id, r.key, r.label, r.value, now],
-      );
-      if (!ins.rowCount) continue;
-      await tell(deps, a, 'firing', r);
-      changed++;
-    }
-    // a group comes back when it is read again and is within its limit, or has nothing to read (no runs, the check removed)
-    for (const [key, f] of firing) {
-      if (overKeys.has(key)) continue;
-      const now2 = readings.find((r) => r.key === key);
-      await db.query('DELETE FROM measure_alert_state WHERE alert_id = $1 AND key = $2', [
-        a.id,
-        key,
-      ]);
-      await tell(deps, a, 'ok', now2 ?? { key, label: f.label, value: f.value ?? 0, n: 0 }, !now2);
-      changed++;
-    }
-  }
+      if (error !== a.last_error)
+        await s.db.query('UPDATE measure_alerts SET last_error = $2 WHERE id = $1', [a.id, error]);
+    }),
+  );
   return changed;
 }
 
-async function tell(
-  deps: Deps,
+/** Starts and ends the alert of each group by what was read, and has people told in the same transaction. */
+async function judge(s: Sender, a: MeasureAlert, readings: Reading[]): Promise<number> {
+  const over = readings.filter((r) => breaches(a, r.value));
+  const { lanes, changed } = await inTransaction(s.db, async (client) => {
+    // an alert that was changed meanwhile starts from nothing (see saveMeasureAlert): what was read is about how it was
+    const same = await client.query(
+      'SELECT 1 FROM measure_alerts WHERE id = $1 AND last_eval = $2 FOR KEY SHARE',
+      [a.id, a.last_eval],
+    );
+    if (!same.rowCount) return { lanes: [], changed: 0 };
+    const started = await client.query<{ key: string; since: Date; started: boolean }>(
+      `INSERT INTO measure_alert_state (alert_id, org_id, key, label, value, since)
+       SELECT $1, $2, w.key, w.label, w.value, $6 FROM unnest($3::text[], $4::text[], $5::float8[]) AS w(key, label, value)
+       ON CONFLICT (alert_id, key) DO UPDATE SET value = excluded.value, label = excluded.label
+       RETURNING key, since, (xmax = 0) AS started`,
+      [
+        a.id,
+        a.org_id,
+        over.map((r) => r.key),
+        over.map((r) => r.label),
+        over.map((r) => r.value),
+        a.last_eval,
+      ],
+    );
+    // a group comes back when it is read again and is within its limit, or has nothing to read (no runs, the check removed)
+    const ended = await client.query<{ key: string; label: string; value: number; since: Date }>(
+      `DELETE FROM measure_alert_state WHERE alert_id = $1 AND key <> ALL($2::text[]) RETURNING key, label, COALESCE(value, 0)::float8 AS value, since`,
+      [a.id, over.map((r) => r.key)],
+    );
+    const lanes: Lane[] = [];
+    const starts = started.rows.filter((r) => r.started);
+    for (const { key, since } of starts)
+      lanes.push(...(await tell(s, client, a, 'firing', since, over.find((r) => r.key === key)!)));
+    for (const { since, ...was } of ended.rows) {
+      const read = readings.find((r) => r.key === was.key);
+      lanes.push(...(await tell(s, client, a, 'ok', since, read ?? { ...was, n: 0 })));
+    }
+    return { lanes, changed: starts.length + ended.rows.length };
+  });
+  sendSoon(s, lanes);
+  return changed;
+}
+
+function tell(
+  { cfg }: Sender,
+  client: Pick<Db, 'query'>,
   a: MeasureAlert,
   state: 'firing' | 'ok',
+  since: Date,
   r: Reading,
-  quiet = false,
-): Promise<void> {
-  const { db, cfg } = deps;
+): Promise<Lane[]> {
   const label =
-    state === 'firing'
-      ? a.severity === 'critical'
-        ? 'FIRING'
-        : a.severity === 'info'
-          ? 'NOTICE'
-          : 'WARNING'
-      : 'RESOLVED';
+    state === 'ok'
+      ? 'RESOLVED'
+      : ({ critical: 'FIRING', error: 'WARNING', warning: 'WARNING', info: 'NOTICE' } as const)[
+          a.severity
+        ];
   const over = WINDOWS[a.window_minutes] ?? `${a.window_minutes} minutes`;
   const link = linkOf(cfg, a, r.key);
-  const what =
+  const condition = conditionText(a, a.kind === 'network' ? r.label : null);
+  const lasted = state === 'ok' ? spanText(a.last_eval!.getTime() - since.getTime()) : '';
+  const now =
     state === 'firing'
-      ? `${readingText(a, r)} (${conditionText(a, a.kind === 'network' ? r.label : null).replace(/^./, (c) => c.toLowerCase())})`
-      : quiet
-        ? `${a.kind === 'network' ? readingText(a, r).replace(/ on \d+ checks?$/, '') : r.label || 'the measure'}: nothing to read over the last ${over}, so no longer over the limit`
-        : `${readingText(a, r)}, back within the limit`;
-  const message = `[${label}] ${a.name}: ${what}${link ? ` ${link}` : ''}`;
-  let delivered: boolean | null = null;
-  let error: string | null = null;
-  const ch = a.channel_id
-    ? (
-        await db.query<{
-          kind: ChannelKind;
-          url: string;
-          sign_secret: string | null;
-          settings: never;
-        }>(
-          'SELECT kind, url, sign_secret, settings FROM alert_channels WHERE id = $1 AND org_id = $2 AND enabled',
-          [a.channel_id, a.org_id],
-        )
-      ).rows[0]
-    : undefined;
-  if (ch) {
-    const res = await deliver(
-      db,
-      cfg,
-      (deps.fetch ?? outboundFetch) as FetchLike,
-      deps.mail,
-      {
-        kind: ch.kind,
-        url: ch.url,
-        sign_secret: ch.sign_secret,
-        org_id: a.org_id,
-        settings: ch.settings,
-      },
-      {
-        state,
-        rule: a.name,
-        check: '',
-        agent: r.label || r.key,
-        message,
-        run: link,
-        dedup: `measure:${a.id}:${r.key}`,
-        severity: a.severity,
-      },
-    );
-    delivered = res.delivered;
-    error = res.error;
-  }
-  await db.query(
-    `INSERT INTO alert_events (rule_name, check_slug, agent_name, state, message, delivered, delivery_error, org_id, detail)
-     VALUES ($1, '', $2, $3, $4, $5, $6, $7, $8)`,
-    [
-      a.name,
-      r.label || r.key,
+      ? `${readingText(a, r)} (${condition.replace(/^./, (c) => c.toLowerCase())}).`
+      : r.n
+        ? `${readingText(a, r)}, back within the limit. It lasted ${lasted}.`
+        : `${a.kind === 'network' ? readingText(a, r).replace(/ on \d+ checks?$/, '') : r.label || 'the measure'} has nothing to read over the last ${over}, so it is no longer over the limit. It lasted ${lasted}.`;
+  return recordChange(client, {
+    org: a.org_id,
+    alert: `measure:${a.id}:${r.key}`,
+    since,
+    channel: a.channel_id,
+    detail: { measure_alert: a.id, key: r.key, value: r.value },
+    event: {
       state,
-      message,
-      delivered,
-      error,
-      a.org_id,
-      JSON.stringify({ measure_alert: a.id, key: r.key, value: r.value }),
-    ],
-  );
+      rule: a.name,
+      check: '',
+      agent: r.label || r.key,
+      message: `[${label}] ${a.name}: ${now}${link ? ` ${link}` : ''}`,
+      run: link,
+      dedup: `measure:${a.id}:${r.key}`,
+      severity: a.severity,
+      fields: { condition, threshold: String(a.threshold), since: since.toISOString(), lasted },
+    },
+  });
 }
 
 export interface MeasureAlertView extends MeasureAlert {
@@ -435,7 +392,7 @@ export async function getMeasureAlert(
   );
 }
 
-/** Saves a new alert (no id) or changes one. A changed condition starts again: what was firing is forgotten, without a message. */
+/** Saves a new alert (no id) or changes one. A changed condition starts again: what was firing is forgotten, and channels that were told of it hear that it was closed (alertoutbox.ts). */
 export async function saveMeasureAlert(
   db: Db,
   orgId: string,

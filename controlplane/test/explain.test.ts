@@ -160,9 +160,41 @@ describe('a failed run in plain words', () => {
     assert.deepEqual(statusMeaning(418)[0], 'a refusal');
   });
 
+  it('says what the network library reports in words, and where it was going once', () => {
+    const cases: [string, string][] = [
+      [
+        'dial tcp 10.0.0.5:5432: connect: connection refused',
+        'Could not connect to 10.0.0.5:5432: connection refused.',
+      ],
+      [
+        'Could not connect to 10.0.0.5:443: dial tcp 10.0.0.5:443: connect: connection refused',
+        'Could not connect to 10.0.0.5:443: connection refused.',
+      ],
+      [
+        'Could not connect to shop.test:443: dial tcp [2001:db8::7]:443: connect: network is unreachable',
+        'Could not connect to shop.test:443: network is unreachable.',
+      ],
+      [
+        'dial tcp 203.0.113.89:443: i/o timeout',
+        'Could not connect to 203.0.113.89:443: no answer in time.',
+      ],
+      ['dial tcp: i/o timeout', 'Could not connect: no answer in time.'],
+      [
+        'The DNS lookup of nope.test failed: dial tcp: lookup nope.test on 127.0.0.11:53: no such host',
+        'The DNS lookup of nope.test failed: no such host (asked 127.0.0.11:53).',
+      ],
+      [
+        'dial tcp: lookup nope.test on [fd00::1]:53: server misbehaving',
+        'The name nope.test could not be looked up: server misbehaving (asked [fd00::1]:53).',
+      ],
+      ['command output does not match', 'Command output does not match.'],
+    ];
+    for (const [error, said] of cases) assert.equal(plainFailure('tcp', error, {}).headline, said);
+  });
+
   it('other checks keep their own sentence and gain what it points at', () => {
     const dns = plainFailure('dns', 'lookup shop.example.com: no such host', {});
-    assert.equal(dns.headline, 'Lookup shop.example.com: no such host.');
+    assert.equal(dns.headline, 'The name shop.example.com could not be looked up: no such host.');
     assert.match(dns.meaning[0], /DNS/);
     const tcp = plainFailure('tcp', 'dial tcp 10.0.0.5:5432: connect: connection refused', {});
     assert.match(tcp.meaning[0], /nothing is listening/);

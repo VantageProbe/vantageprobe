@@ -1,13 +1,13 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { addCheckVia, fakeDns, makeApp, type TestCtx } from './helpers';
+import { addCheckVia, done, makeApp, type TestCtx } from './helpers';
 import { silentTick } from '../src/agentsilence';
 import { currentStates, slaReport } from '../src/sla';
 
 describe('checks whose agents stopped reporting', () => {
   let ctx: TestCtx;
   let id = '';
-  const deps = () => ({ db: ctx.db, cfg: ctx.cfg, dns: fakeDns });
+  const deps = () => ({ db: ctx.db, cfg: ctx.cfg });
   const silentRuns = async () =>
     (
       await ctx.db.query(
@@ -47,7 +47,7 @@ describe('checks whose agents stopped reporting', () => {
 
   it('records one failed run once every agent has been quiet too long, and not again inside the interval', async () => {
     await seen(`now() - interval '1 hour'`);
-    assert.equal(await silentTick(deps()), 1);
+    assert.equal(await done(silentTick(deps())), 1);
     const r = await silentRuns();
     assert.equal(r.length, 1);
     assert.equal(r[0].status, 'failed');

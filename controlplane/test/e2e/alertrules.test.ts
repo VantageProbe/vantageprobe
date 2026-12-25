@@ -164,12 +164,19 @@ describe('the alert rule form and the alert page, in a real browser', { skip: !c
     const page = await context.newPage();
     await page.goto(`${base}/alerts`);
     assert.equal(await page.locator('tr.rulerow:visible').count(), 3);
-    await page.fill('#rulefilter', 'down');
+    await page.fill('[data-filter]', 'down');
     assert.equal(await page.locator('tr.rulerow:visible').count(), 2);
-    await page.fill('#rulefilter', '');
+    // "all" is every rule that shows, and one that is filtered away is not chosen any more
+    const ticked = () => page.locator('tr.rulerow input[name=ids]:checked').count();
+    await page.check('[data-bulkall]');
+    assert.equal(await ticked(), 2);
+    await page.fill('[data-filter]', 'nothing is called this');
+    assert.equal(await ticked(), 0);
+    await page.fill('[data-filter]', '');
 
     // select all, turn off
-    await page.check('#rulesall');
+    await page.check('[data-bulkall]');
+    assert.equal(await ticked(), 3);
     await page.selectOption('#bulk select[name=action]', 'disable');
     await page.click('#bulk button');
     await page.waitForURL((u: URL) => u.pathname === '/alerts');
@@ -178,10 +185,12 @@ describe('the alert rule form and the alert page, in a real browser', { skip: !c
       0,
     );
     // delete asks first
-    page.once('dialog', (d: any) => d.dismiss());
-    await page.check('#rulesall');
+    await page.check('[data-bulkall]');
     await page.selectOption('#bulk select[name=action]', 'delete');
     await page.click('#bulk button');
+    await page.locator('dialog[open]', { hasText: 'Delete 3 ' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('dialog[open]').waitFor({ state: 'hidden' });
     assert.equal(
       (await ctx.db.query('SELECT count(*)::int AS n FROM alert_rules')).rows[0].n,
       3,

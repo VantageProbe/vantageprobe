@@ -9,7 +9,8 @@
     var k = 1,
       tx = 0,
       ty = 0,
-      drag = null;
+      drag = null,
+      fitted = null; // the area the map was opened on, until the person moves it
     function size() {
       return { w: root.clientWidth, h: root.clientHeight };
     }
@@ -56,6 +57,7 @@
       });
     }
     function zoomAt(f, px, py) {
+      fitted = null;
       var nk = Math.max(1, Math.min(14, k * f));
       f = nk / k;
       tx = px - (px - tx) * f;
@@ -64,7 +66,8 @@
       apply();
     }
     function fit() {
-      var f = (root.getAttribute('data-fit') || '').split(',').map(Number);
+      fitted = root.getAttribute('data-fit') || '';
+      var f = fitted.split(',').map(Number);
       if (f.length !== 4 || f.some(isNaN)) {
         k = 1;
         tx = 0;
@@ -114,6 +117,7 @@
     root.addEventListener('pointerdown', function (e) {
       if (e.target.closest('.wz') || e.button !== 0) return;
       drag = { x: e.clientX, y: e.clientY, tx: tx, ty: ty };
+      fitted = null;
       root.setPointerCapture(e.pointerId);
       root.classList.add('drag');
     });
@@ -146,10 +150,16 @@
     );
     if ('ResizeObserver' in window) new ResizeObserver(apply).observe(root);
     fit();
+    // places came, went or changed their names: the names find their place again, and a map nobody has moved shows all of them
+    document.addEventListener('pulse:updated', function () {
+      if (fitted !== null && fitted !== (root.getAttribute('data-fit') || '')) fit();
+      else apply();
+    });
     // a place picked from the list beside the map: move to its marker, a little closer, and mark it
     root.__goto = function (id) {
       var m = stage.querySelector('[data-place="' + id + '"]');
       if (!m) return;
+      fitted = null;
       var s = size(),
         x = parseFloat(m.style.left),
         y = parseFloat(m.style.top);

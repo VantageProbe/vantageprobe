@@ -291,7 +291,6 @@ func TestACancelledOnDemandTestStopsAndReportsNothing(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]bool{"cancelled": true})
 	})
 	a := newTestAgent(t, cp.srv.URL)
-	a.manualSem = make(chan struct{}, 1)
 	ctx, stop := context.WithTimeout(context.Background(), 6*time.Second)
 	defer stop()
 	start := time.Now()

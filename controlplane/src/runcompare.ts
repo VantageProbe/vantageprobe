@@ -147,6 +147,9 @@ function flatten(o: unknown, prefix = '', out: Record<string, string> = {}, dept
   return out;
 }
 
+/** What is known of the way to the site or to the proxy only when it was measured: a run without it says nothing about it. */
+const WAY = /^(hop_count|destination_reached|mtu|proxy\.(sent|received|loss_pct|path_note))/;
+
 function headersOf(d: Json): Record<string, string> {
   const h = ((d.response as Json | undefined)?.headers ?? {}) as Record<string, unknown>;
   const out: Record<string, string> = {};
@@ -196,7 +199,14 @@ export function diffRuns(
   const tlsA = (da.tls ?? {}) as Json;
   const tlsB = (db.tls ?? {}) as Json;
   const facts: FactDiff[] = [];
-  const fact = (label: string, va: unknown, vb: unknown, weight: number, numeric = false) => {
+  const fact = (
+    label: string,
+    va: unknown,
+    vb: unknown,
+    weight: number,
+    numeric = false,
+    said = true,
+  ) => {
     const sa = str(va),
       sb = str(vb);
     if (!sa && !sb) return;
@@ -212,7 +222,7 @@ export function diffRuns(
       label,
       a: sa,
       b: sb,
-      changed,
+      changed: changed && said,
       weight,
       ...(numeric && na !== null && nb !== null ? { delta: na - nb } : {}),
     });
@@ -260,7 +270,9 @@ export function diffRuns(
   fact('Failed requests', a.failed_requests, b.failed_requests, 2);
   fact('Console errors', a.console_errors, b.console_errors, 2);
   fact('Page errors', a.page_errors, b.page_errors, 2);
-  fact('Loss at the destination (%)', a.dest_loss_pct, b.dest_loss_pct, 2);
+  // a run without a network path (still to come, or it could not be measured) says nothing about the loss
+  const lost = a.dest_loss_pct !== null && a.dest_loss_pct !== (b.dest_loss_pct ?? 0);
+  fact('Loss at the destination (%)', a.dest_loss_pct, b.dest_loss_pct, 2, false, lost);
 
   // steps: in the order the good run had them, then any only the other run has
   const ma = new Map(
@@ -294,9 +306,9 @@ export function diffRuns(
     .sort()
     .map((name) => ({ name, a: ha[name] ?? null, b: hb[name] ?? null }));
 
-  // the path, router by router
+  // the path, router by router, when both runs have one
   let path: PathDiff | null = null;
-  if (hopsA.length || hopsB.length) {
+  if (hopsA.length && hopsB.length) {
     const byA = new Map(hopsA.map((h) => [h.hop, h]));
     const byB = new Map(hopsB.map((h) => [h.hop, h]));
     const last = Math.max(0, ...hopsA.map((h) => h.hop), ...hopsB.map((h) => h.hop));
@@ -333,7 +345,7 @@ export function diffRuns(
   const fa = flatten(da),
     fb = flatten(db);
   const other = [...new Set([...Object.keys(fb), ...Object.keys(fa)])]
-    .filter((k) => (fa[k] ?? '') !== (fb[k] ?? ''))
+    .filter((k) => (fa[k] ?? '') !== (fb[k] ?? '') && !(WAY.test(k) && !(k in fa && k in fb)))
     .sort()
     .slice(0, 40)
     .map((key) => ({ key, a: fa[key] ?? '', b: fb[key] ?? '' }));

@@ -125,9 +125,9 @@ function compare(sort: AgentSort, dir: Direction): (a: AgentListRow, b: AgentLis
     case 'seen':
       // an agent that has never been seen is the stalest of all
       return (a, b) => {
-        const x = a.age === null ? Infinity : Number(a.age);
-        const y = b.age === null ? Infinity : Number(b.age);
-        return x === y ? byName(a, b) : sign * (x < y ? -1 : 1);
+        const x = a.last_seen ? a.last_seen.getTime() : -Infinity;
+        const y = b.last_seen ? b.last_seen.getTime() : -Infinity;
+        return x === y ? byName(a, b) : sign * (x > y ? -1 : 1);
       };
     default:
       // what needs a look first: off and quiet agents, then the ones with something wrong, then the rest, disabled last

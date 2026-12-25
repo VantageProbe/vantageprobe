@@ -1,8 +1,9 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
+import { Listener } from '../src/listener';
 import { JobWake } from '../src/wake';
-import { makeApp, TEST_DB, AGENT_AUTH, type TestCtx } from './helpers';
+import { makeApp, TEST_DB, AGENT_AUTH, type TestCtx, up } from './helpers';
 
 const until = async (f: () => boolean, ms = 3000) => {
   const t = Date.now();
@@ -13,15 +14,14 @@ const until = async (f: () => boolean, ms = 3000) => {
 // Waiting agents are woken by Postgres NOTIFY instead of being polled once a second.
 describe('job notifications', () => {
   let ctx: TestCtx;
-  let hub: JobWake;
+  const line = new Listener(TEST_DB);
+  const hub = new JobWake(line);
   let org: string;
   let agent: string;
   let check: string;
   const db = () => ctx.db;
   before(async () => {
-    hub = new JobWake(TEST_DB);
-    hub.start();
-    assert.ok(await until(() => hub.live), 'the listener connected');
+    await up(line);
     ctx = await makeApp({}, undefined, undefined, { wake: hub });
     org = (await db().query('SELECT id FROM orgs LIMIT 1')).rows[0].id;
     agent = (await db().query(`SELECT id FROM agents LIMIT 1`)).rows[0].id;
@@ -33,7 +33,7 @@ describe('job notifications', () => {
     ).rows[0].id;
   });
   after(async () => {
-    hub.stop();
+    line.stop();
     await ctx.close();
   });
   const queue = (a = agent) =>
@@ -118,10 +118,11 @@ describe('job notifications', () => {
     void s.wait(8000).then(() => {
       n++;
     });
-    const killer = new Client({ connectionString: (hub as unknown as { url: string }).url });
+    const killer = new Client({ connectionString: TEST_DB });
     await killer.connect();
     await killer.query(
-      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE 'LISTEN vantageprobe\\_%' AND pid <> pg_backend_pid()`,
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE application_name = 'vantageprobe notifications' AND datname = current_database()`,
     );
     await killer.end();
     assert.ok(await until(() => n === 1, 5000), 'woken by the drop');

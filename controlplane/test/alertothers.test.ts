@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, addCheckVia, enc, form, makeApp, type TestCtx } from './helpers';
-import { evaluateAlerts, type FetchLike } from '../src/alerts';
+import { ADMIN, addCheckVia, enc, form, lookAtRules, makeApp, type TestCtx } from './helpers';
+import type { FetchLike } from '../src/destinations';
 import { sha256 } from '../src/auth';
 
 // An alert for one location says how the others are doing, so "Paris is failing" is not read as "the check is down".
@@ -21,12 +21,7 @@ describe('an alert for one location names the state of the others', () => {
       `INSERT INTO runs (uid, run_id, ts, check_id, agent_uuid, agent_id, test_id, status, duration_ms) VALUES ($1,$1,now(),$2,$3,$4,'site',$5,100)`,
       [uid, checkId, a.id, a.name, status],
     );
-    await evaluateAlerts(
-      ctx.db,
-      ctx.cfg,
-      { checkId, checkSlug: 'site', agentId: a.id, agentName: a.name, runUid: uid },
-      fetchFn,
-    );
+    await lookAtRules({ db: ctx.db, cfg: ctx.cfg, fetch: fetchFn }, checkId, a.id);
   };
   before(async () => {
     ctx = await makeApp({ publicUrl: 'https://cp.test' });
@@ -72,12 +67,18 @@ describe('an alert for one location names the state of the others', () => {
     for (const a of agents) await report(a, 'passed');
     await report(agents[0], 'failed');
     assert.equal(messages.length, 1);
-    assert.match(messages[0], /from paris \(.*\) The other 2 locations are passing\./);
+    assert.match(
+      messages[0],
+      /^\[FIRING\] Failing: Site from paris: failed\. The other 2 locations are passing\. https:/,
+    );
   });
 
   it('says when another location is failing too', async () => {
     await report(agents[1], 'failed');
     assert.equal(messages.length, 2);
-    assert.match(messages[1], /from tokyo .*1 of the other 2 locations is failing too\./);
+    assert.match(
+      messages[1],
+      /^\[FIRING\] Failing: Site from tokyo: failed\. 1 of the other 2 locations is failing too\. https:/,
+    );
   });
 });

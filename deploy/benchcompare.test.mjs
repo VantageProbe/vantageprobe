@@ -55,3 +55,28 @@ test('prints a line for every query and marks the slower ones', () => {
   assert.match(text, /^a\b.*\(1\.10×\)$/m);
   assert.match(text, /^b\b.*\(4\.00×\)\s+SLOWER$/m);
 });
+
+// what a slow CI machine gave: everything about 1.6 times as slow, and one query just past twice
+const usual = run(['a', 25], ['b', 35], ['c', 140], ['d', 495], ['e', 286], ['f', 183], ['g', 46]);
+const times = (by, own = {}) =>
+  usual.map((m) => ({ label: m.label, mean: m.mean * (own[m.label] ?? by) }));
+
+test('a slow machine is not a regression', () => {
+  const { slower, pace } = compare(usual, times(1.6, { a: 2.3 }));
+  assert.deepEqual(slower, []);
+  assert.equal(pace, 1.6);
+});
+
+test('a query that slowed down on its own fails, on a slow machine too', () => {
+  for (const by of [0.7, 1, 1.6])
+    assert.deepEqual(
+      compare(usual, times(by, { c: by < 1 ? 2.1 : by * 2.1 })).slower.map((r) => r.label),
+      ['c'],
+    );
+});
+
+test('everything more than twice as slow is not put down to the machine', () => {
+  const { slower, pace } = compare(usual, times(2.5));
+  assert.equal(pace, 1);
+  assert.equal(slower.length, usual.length);
+});

@@ -320,6 +320,8 @@ if (text("compare")) {
   else {
     const result = compare(before.measured, measured);
     console.log("\ncompared with the earlier run:\n" + table(result.rows));
+    if (result.pace > 1)
+      console.log(`this machine is ${result.pace.toFixed(2)}× slower than the earlier one overall, which is allowed for`);
     regressed = result.slower;
   }
 }

@@ -41,6 +41,8 @@ describe('password sign-in over HTTP Basic', () => {
         [uid, org],
       );
       const good = 'Basic ' + Buffer.from('scripted:a-long-enough-pw1').toString('base64');
+      // the allowance is per address, and the flood above has just used up the usual one
+      const remoteAddress = '198.51.100.7';
       const codes = new Set<number>();
       for (let i = 0; i < 75; i++)
         codes.add(
@@ -48,6 +50,7 @@ describe('password sign-in over HTTP Basic', () => {
             await ctx.app.inject({
               method: 'GET',
               url: '/checks',
+              remoteAddress,
               headers: { authorization: good },
             })
           ).statusCode,

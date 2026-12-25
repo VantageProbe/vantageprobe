@@ -438,7 +438,8 @@
         ctx.drawImage(bmp, 0, 0);
         if (!drew) {
           drew = true;
-          say('');
+          // a picture that arrives after the recording has failed or ended must not wipe the reason
+          if (!over) say('');
           canvas.focus();
         }
       })

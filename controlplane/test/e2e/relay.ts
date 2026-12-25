@@ -131,9 +131,20 @@ export function playAgent(base: string, testsDir: string): Relay {
         url = '';
         flushed = 0;
         choice = undefined;
-        await api(`/record/${rec.id}/state`, { method: 'POST', body: JSON.stringify(body) }).catch(
-          () => undefined,
-        );
+        const sent = await api(`/record/${rec.id}/state`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }).catch(() => undefined);
+        // not delivered: kept for the next try, in front of what arrived meanwhile, as record.go does
+        if (!sent?.ok) {
+          frame ||= body.frame;
+          steps = [...body.add_steps, ...steps];
+          results = [...body.results, ...results];
+          url ||= body.url;
+          choice ??= body.choice;
+          notice ??= body.notice;
+          flushed = Math.max(flushed, body.flushed);
+        }
         await new Promise((r) => setTimeout(r, 120));
       }
     })();

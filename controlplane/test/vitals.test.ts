@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ADMIN, addCheckVia, enc, form, makeApp, runCheck, type TestCtx, runPage } from './helpers';
-import { worstVitals } from '../src/ingest';
+import { worstVitals } from '../src/resultrows';
 import { VITALS, fmtVital, rate, vitalByKey } from '../src/vitals';
 import { checkSeries, parseMetric } from '../src/chartdata';
 import { assertHas } from './dom';
@@ -197,7 +197,7 @@ describe('Core Web Vitals: from a run to the page', () => {
     assert.equal(hits.length, 0, 'one slow run is not enough for two in a row');
     await runCheck(ctx, 'shop', { navigation: nav(3300, 0.02) });
     assert.equal(hits.length, 1);
-    assert.match(hits[0].message, /Slow to paint.*Largest Contentful Paint over 2500ms for 2 run/);
+    assert.match(hits[0].message, /Slow to paint.*Largest Contentful Paint over 2500 ms for 2 run/);
     await runCheck(ctx, 'shop', { navigation: nav(3300, 0.4) });
     assert.ok(
       hits.some((h) => /Page jumps.*Cumulative Layout Shift over 0\.1/.test(h.message)),

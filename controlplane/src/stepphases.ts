@@ -87,8 +87,10 @@ export function normalizeSteps<T extends StepLike>(rows: T[]): StepLike[] {
   if (tls !== undefined) out.push({ step: 'tls', ms: tls });
   out.push({ step: 'wait', ms: Math.max(0, ttfb - handshakes) });
   out.push({ step: 'download', ms: Math.max(0, total - Math.max(ttfb, handshakes)) });
-  const kept = new Set(['dns', 'connect', 'tls', 'ttfb', 'total']);
-  return [...out, ...rows.filter((r) => !kept.has(r.step))];
+  const marks = new Set(['dns', 'connect', 'tls', 'ttfb', 'total']);
+  const rest = rows.filter((r) => !marks.has(r.step));
+  const sent = new Set(rest.map((r) => r.step)); // a phase the run sent itself is not worked out a second time
+  return [...out.filter((r) => !sent.has(r.step)), ...rest];
 }
 
 /** Steps in the order they happen: the known stages first, then the rest A to Z, and the run's TOTAL last. */

@@ -1,0 +1,1 @@
+The page of an alert that is over says how long it lasted ("Fired for 0 s" before), alerts of a heartbeat are no longer called "several locations", and the location that VantageProbe uses for its own notes no longer counts in "every agent is failing".

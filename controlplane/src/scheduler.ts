@@ -6,7 +6,11 @@ import { upgradeRuntime } from './builder';
 import { getRepo, orgTestsDir } from './testrepo';
 import type { Db } from './db';
 import { measureAlertTick } from './measurealerts';
-import { resolvePausedChecks } from './alerts';
+import { closeEnded } from './alerts';
+import { remindTick } from './alertremind';
+import { tellTick } from './alerttell';
+import { fleetTick } from './endpointalerts';
+import { sloTick } from './slo';
 import { Q } from './db';
 import type { Config } from './config';
 import {
@@ -18,7 +22,7 @@ import {
 import { missTick } from './heartbeat';
 import { silentTick } from './agentsilence';
 import { pendingTick } from './pendingeval';
-import { outboxTick } from './alertoutbox';
+import { closeLeftOpen, outboxRetention, outboxTick } from './alertoutbox';
 import type { Deps } from './ingest';
 import { workflowTick } from './workflows';
 import { evidenceTick, rollupRetention, rollupTick, sketchBackfillTick } from './storage';
@@ -102,6 +106,7 @@ export async function retentionTick(
     sliced('alert_events', 'ts < now() - make_interval(days => $1)', [cfg.runRetentionDays]),
     undefined,
   );
+  await step('alert outbox', () => outboxRetention(db), 0);
   await step(
     'sessions',
     () => db.query('DELETE FROM sessions WHERE expires_at < now()'),
@@ -222,73 +227,35 @@ export function startLoops(
 ): () => void {
   const on = () => !leader || leader.isLeader();
   const safe = loopGuard(on);
+  const every = (seconds: number, name: string, fn: () => Promise<unknown>) =>
+    setInterval(safe(name, fn), seconds * 1000);
   const timers = [
-    setInterval(
-      safe('schedule', () => dueTick(db)),
-      1000,
-    ),
-    setInterval(
-      safe('schedule-new', () => newPairsTick(db)),
-      1000,
-    ),
-    setInterval(
-      safe('expire', () => expireTick(db)),
-      5000,
-    ),
-    ...(cfg.deadmanUrl
-      ? [
-          setInterval(
-            safe('deadman', () => deadmanTick(db, cfg)),
-            cfg.deadmanIntervalSeconds * 1000,
-          ),
-        ]
-      : []),
-    setInterval(
-      safe('paused-alerts', () => resolvePausedChecks(db)),
-      15_000,
-    ),
-    setInterval(
-      safe('retention', () => retentionTick(db, cfg)),
-      3600_000,
-    ),
-    ...(deps
-      ? [
-          setInterval(
-            safe('heartbeats', () => missTick(deps)),
-            10_000,
-          ),
-          setInterval(
-            safe('pending-evaluations', () => pendingTick(deps)),
-            15_000,
-          ),
-          setInterval(
-            safe('alert-outbox', () =>
-              outboxTick({
-                db: deps.db,
-                cfg: deps.cfg,
-                fetch: deps.fetch as never, // undefined in production: the outbox then uses the guarded outbound fetch
-                mail: deps.mail,
-              }),
-            ),
-            15_000,
-          ),
-          setInterval(
-            safe('agent-silence', () => silentTick(deps)),
-            30_000,
-          ),
-          setInterval(
-            safe('measure-alerts', () => measureAlertTick(deps)),
-            15_000,
-          ),
-          setInterval(
-            safe('workflows', () =>
-              workflowTick({ db, cfg, fetch: deps.fetch as never, mail: deps.mail }),
-            ),
-            5_000,
-          ),
-        ]
-      : []),
+    every(1, 'schedule', () => dueTick(db)),
+    every(1, 'schedule-new', () => newPairsTick(db)),
+    every(5, 'expire', () => expireTick(db)),
+    every(3600, 'retention', () => retentionTick(db, cfg)),
   ];
+  if (cfg.deadmanUrl)
+    timers.push(every(cfg.deadmanIntervalSeconds, 'deadman', () => deadmanTick(db, cfg)));
+  if (deps)
+    timers.push(
+      // what finds out that something is wrong, or no longer is
+      every(10, 'heartbeats', () => missTick(deps)),
+      every(30, 'agent-silence', () => silentTick(deps)),
+      every(15, 'pending-evaluations', () => pendingTick(deps)),
+      every(15, 'slos', () => sloTick(deps)),
+      every(15, 'measure-alerts', () => measureAlertTick(deps)),
+      every(30, 'endpoint-alerts', () => fleetTick(deps)),
+      every(15, 'closed-alerts', async () => {
+        await closeEnded(db);
+        await closeLeftOpen(deps);
+      }),
+      // what tells people; most of it goes out at once, and this is for what was held back, failed, or was left by a server that stopped
+      every(2, 'alert-messages', () => tellTick(deps)),
+      every(15, 'alert-reminders', () => remindTick(deps)),
+      every(5, 'alert-outbox', () => outboxTick(deps)),
+      every(5, 'workflows', () => workflowTick(deps)),
+    );
   // Retention shortly after start, and again as soon as this replica becomes leader after another
   // one stopped.
   let was = false;

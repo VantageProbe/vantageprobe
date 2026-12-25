@@ -22,7 +22,7 @@
   }
 
   var HEADINGS = /^H[12]$/;
-  var sections = [];
+  var bar = null; // "Collapse all" and "Expand all"
 
   function foldable(h) {
     if (
@@ -63,56 +63,82 @@
       }, 0);
   }
 
+  function add(h) {
+    // what it is called, without the numbers some headings carry
+    var own = [].filter
+      .call(h.childNodes, function (n) {
+        return n.nodeType === 3;
+      })
+      .map(function (n) {
+        return n.nodeValue;
+      })
+      .join(' ');
+    var name = (own.trim() || h.textContent).replace(/\s+/g, ' ').trim().slice(0, 60);
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fold-btn';
+    btn.innerHTML = '<i aria-hidden="true"></i>';
+    h.insertBefore(btn, h.firstChild);
+    h.classList.add('foldable');
+    var sec = {
+      h: h,
+      btn: btn,
+      name: name,
+      key: page + '|' + name,
+      body: body(h),
+      open: true,
+      shut: h.getAttribute('data-fold') === 'closed',
+    };
+    h.__fold = sec;
+    set(sec, !(saved[sec.key] === 1 || (sec.shut && saved[sec.key] !== 0)), false);
+  }
+
+  // Finds the headings, also those that came with a newer page (pulse.js), and what each of them covers now.
   function scan() {
     main.querySelectorAll('h2').forEach(function (h) {
-      if (h.classList.contains('foldable') || !foldable(h)) return;
-      var name = h.textContent.replace(/\s+/g, ' ').trim().slice(0, 60);
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'fold-btn';
-      btn.innerHTML = '<i aria-hidden="true"></i>';
-      h.insertBefore(btn, h.firstChild);
-      h.classList.add('foldable');
-      var sec = {
-        h: h,
-        btn: btn,
-        name: name,
-        key: page + '|' + name,
-        body: body(h),
-        open: true,
-        shut: h.getAttribute('data-fold') === 'closed',
-      };
-      sections.push(sec);
-      var toggle = function () {
-        set(sec, !sec.open, true);
-      };
-      btn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        toggle();
+      var sec = h.__fold;
+      if (!sec || sec.btn.parentNode !== h) {
+        if (foldable(h)) add(h);
+        return;
+      }
+      var was = sec.body;
+      sec.body = body(h);
+      was.concat(sec.body).forEach(function (n) {
+        n.classList.toggle('fold-hide', !sec.open && sec.body.indexOf(n) >= 0);
       });
-      // the heading itself works too, except where it holds a link, a button or a field of its own
-      h.addEventListener('click', function (e) {
-        if (!e.target.closest('a, button, input, select, textarea, label, summary')) toggle();
-      });
-      if (saved[sec.key] === 1 || (sec.shut && saved[sec.key] !== 0)) set(sec, false, false);
     });
+    var first = sections()[0];
+    if (!bar && sections().length >= 4) {
+      bar = document.createElement('div');
+      bar.className = 'foldbar';
+      bar.innerHTML =
+        '<button type="button" data-all="0">Collapse all</button><button type="button" data-all="1">Expand all</button>';
+      first.h.parentNode.insertBefore(bar, first.h);
+    }
   }
-  scan();
-  window.VantageProbeFold = { scan: scan }; // sections swapped into the page afterwards get their arrows too
+  function sections() {
+    return [].map
+      .call(main.querySelectorAll('h2.foldable'), function (h) {
+        return h.__fold;
+      })
+      .filter(Boolean);
+  }
 
-  if (sections.length >= 4) {
-    var bar = document.createElement('div');
-    bar.className = 'foldbar';
-    bar.innerHTML =
-      '<button type="button" data-all="0">Collapse all</button><button type="button" data-all="1">Expand all</button>';
-    bar.addEventListener('click', function (e) {
-      var b = e.target.closest('button[data-all]');
-      if (!b) return;
-      var open = b.getAttribute('data-all') === '1';
-      sections.forEach(function (s) {
-        set(s, open, true);
+  main.addEventListener('click', function (e) {
+    var all = e.target.closest('.foldbar button');
+    if (all)
+      return sections().forEach(function (s) {
+        set(s, all.getAttribute('data-all') === '1', true);
       });
-    });
-    sections[0].h.parentNode.insertBefore(bar, sections[0].h);
-  }
+    // the arrow, and the heading itself, except where it holds a link, a button or a field of its own
+    var h = e.target.closest('h2.foldable');
+    if (!h || !h.__fold) return;
+    if (
+      e.target.closest('.fold-btn') ||
+      !e.target.closest('a, button, input, select, textarea, label, summary')
+    )
+      set(h.__fold, !h.__fold.open, true);
+  });
+  document.addEventListener('pulse:updated', scan);
+  scan();
 })();

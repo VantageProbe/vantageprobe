@@ -1,4 +1,3 @@
-import { outboundFetch } from './destinations';
 import { RateLimiter, limited } from './ratelimit';
 import { parseUsage } from './agentusage';
 import { randomBytes } from 'node:crypto';
@@ -6,8 +5,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from './db';
 import { setScopeOrg } from './db';
 import type { Deps } from './ingest';
-import { HttpError, parseHops } from './ingest';
-import { analyzePath } from './netpath';
+import { HttpError } from './httperror';
+import { analyzePath, parseHops } from './netpath';
 import { enrichIps, isPrivate } from './ipinfo';
 
 // The address a device is seen from, only when it really is a public one. A device on the same
@@ -21,8 +20,6 @@ function publicAddress(ip: string | undefined): string | null {
 import { sha256 } from './auth';
 import type { Json } from './views';
 import { chosenApps, cleanMinutes, saveMinutes } from './endpointapps';
-import { deliver, type ChannelKind } from './notify';
-import type { FetchLike } from './alerts';
 
 /**
  * Endpoint agents: laptops and desktops. They enroll once with a team token, then check in over
@@ -229,99 +226,6 @@ function clampTs(v: unknown): Date {
     d.getTime() > now + 300_000
     ? new Date(now)
     : d;
-}
-
-const lastFleetEval = new Map<string, number>();
-
-/** When enough devices fail a test at once, tell the channel. Throttled to once a minute per team. */
-export async function evaluateFleet(
-  db: Db,
-  deps: Pick<Deps, 'cfg' | 'fetch' | 'mail'>,
-  orgId: string,
-  force = false,
-): Promise<number> {
-  const last = lastFleetEval.get(orgId) ?? 0;
-  if (!force && Date.now() - last < 60_000) return 0;
-  lastFleetEval.set(orgId, Date.now());
-  const tests = (
-    await db.query(
-      `SELECT t.id, t.name, t.alert_pct, ch.kind, ch.url, ch.sign_secret, ch.org_id AS ch_org FROM endpoint_tests t LEFT JOIN alert_channels ch ON ch.id = t.channel_id AND ch.enabled WHERE t.org_id = $1 AND t.enabled`,
-      [orgId],
-    )
-  ).rows;
-  let changed = 0;
-  for (const t of tests) {
-    const r = (
-      await db.query(
-        `WITH latest AS (SELECT DISTINCT ON (endpoint_id) endpoint_id, status, domain FROM endpoint_results WHERE test_id = $1 AND ts > now() - interval '15 minutes' ORDER BY endpoint_id, ts DESC)
-       SELECT count(*)::int AS devices, count(*) FILTER (WHERE status <> 'passed')::int AS failing,
-              (SELECT domain FROM (SELECT domain, count(*) AS c FROM latest WHERE status <> 'passed' AND domain IS NOT NULL GROUP BY domain ORDER BY c DESC LIMIT 1) d) AS top_domain
-       FROM latest`,
-        [t.id],
-      )
-    ).rows[0] ?? { devices: 0, failing: 0 };
-    if (r.devices < 2) continue;
-    const pct = (100 * r.failing) / r.devices;
-    const prev =
-      (await db.query('SELECT state FROM endpoint_alert_state WHERE test_id = $1', [t.id])).rows[0]
-        ?.state ?? 'ok';
-    const next =
-      prev === 'firing'
-        ? pct < t.alert_pct / 2
-          ? 'ok'
-          : 'firing'
-        : pct >= t.alert_pct
-          ? 'firing'
-          : 'ok';
-    if (next === prev) continue;
-    await db.query(
-      `INSERT INTO endpoint_alert_state (test_id, state) VALUES ($1,$2) ON CONFLICT (test_id) DO UPDATE SET state = $2, since = now()`,
-      [t.id, next],
-    );
-    const where = r.top_domain
-      ? ` Most failures point at ${({ wifi: 'Wi-Fi', local: 'the local network', vpn: 'the VPN', dns: 'DNS', device: 'the devices themselves' } as Record<string, string>)[r.top_domain as string]}.`
-      : ' The devices and their networks look healthy: this points at the service or the internet path.';
-    const message =
-      next === 'firing'
-        ? `[FIRING] Endpoint test ${t.name}: ${r.failing} of ${r.devices} devices (${Math.round(pct)}%) are failing.${where}`
-        : `[RESOLVED] Endpoint test ${t.name}: back to ${r.failing} of ${r.devices} devices failing`;
-    let delivered: boolean | null = null,
-      error: string | null = null;
-    if (t.url && t.kind) {
-      const res = await deliver(
-        db,
-        deps.cfg,
-        (deps.fetch ?? outboundFetch) as FetchLike,
-        deps.mail,
-        { kind: t.kind as ChannelKind, url: t.url, sign_secret: t.sign_secret, org_id: t.ch_org },
-        {
-          state: next === 'firing' ? 'firing' : 'ok',
-          rule: `Endpoint: ${t.name}`,
-          check: t.name,
-          agent: 'endpoints',
-          message,
-          dedup: `endpoint:${t.id}`,
-          severity: 'warning',
-        },
-      );
-      delivered = res.delivered;
-      error = res.error;
-    }
-    await db.query(
-      `INSERT INTO alert_events (rule_name, check_slug, agent_name, state, message, delivered, delivery_error, org_id) VALUES ($1,$2,'endpoints',$3,$4,$5,$6,$7)`,
-      [
-        `Endpoint: ${t.name}`,
-        t.name,
-        next === 'firing' ? 'firing' : 'ok',
-        message,
-        delivered,
-        error,
-        orgId,
-      ],
-    );
-    changed++;
-  }
-  return changed;
 }
 
 export function registerEndpointApi(app: FastifyInstance, deps: Deps): void {
@@ -533,10 +437,6 @@ export function registerEndpointApi(app: FastifyInstance, deps: Deps): void {
             ],
           );
         }
-        if (results.length)
-          await evaluateFleet(db, deps, ep.org_id).catch((e) =>
-            console.error('fleet evaluation failed:', (e as Error).message),
-          );
         return {
           tests: tests.map((t) => ({
             id: t.id,
@@ -658,7 +558,7 @@ export async function fleet(db: Db, orgId: string): Promise<FleetRow[]> {
  */
 export async function traceOf(deps: Deps, raw: unknown): Promise<string | null> {
   if (!Array.isArray(raw) || !raw.length) return null;
-  const hops = parseHops(raw.slice(0, 40) as Array<Record<string, unknown>>);
+  const hops = parseHops(raw.slice(0, 40));
   const info = await enrichIps(
     deps.db,
     hops.filter((h) => h.ip).map((h) => h.ip as string),

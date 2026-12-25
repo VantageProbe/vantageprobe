@@ -1,10 +1,29 @@
 import type { User } from './auth';
 import { can } from './permissions';
-import { dot, html, icon, layout, raw, when, type Json, type Raw } from './views';
-import type { AlertChannelRow, AlertEventRow, AlertRuleRow, CheckRow } from './dbtypes';
+import {
+  dot,
+  html,
+  icon,
+  layout,
+  raw,
+  timeSince,
+  timeUntil,
+  when,
+  type Json,
+  type Raw,
+} from './views';
+import type {
+  AlertChannelRow,
+  AlertEventRow,
+  AlertRuleRow,
+  AlertStateRow,
+  CheckRow,
+} from './dbtypes';
 import { formFoot, sectionTabs, head, typeLabel } from './pages.kit';
 import { measureAlertsSection } from './measurealertpages';
 import type { MeasureAlertView } from './measurealerts';
+import type { Told } from './alertoutbox';
+import { spanText } from './spantext';
 
 /** An alert rule, with whether it is muted now, the names it points at and how it has behaved lately. */
 export type AlertRuleView = AlertRuleRow & {
@@ -130,17 +149,6 @@ const readingParts = (kind: string, reading: string | null): { main: string; sub
 const SEV: Record<string, string> = { critical: 'bad', error: 'bad', warning: 'warn', info: '' };
 const sevChip = (s: string) => html`<span class="chip ${SEV[s] ?? ''}">${s}</span>`;
 
-/** "2 h 14 min", "45 s": how long something has been going on. */
-export function spanText(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 90) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 90) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return `${h} h ${m % 60} min`;
-  return `${Math.floor(h / 24)} d ${h % 24} h`;
-}
-
 // ---------------------------------------------------------------- the list
 
 export function alertsPage(
@@ -148,12 +156,7 @@ export function alertsPage(
   d: {
     channels: AlertChannelRow[];
     rules: AlertRuleView[];
-    events: (AlertEventRow & {
-      rule_id: string | null;
-      check_id: string | null;
-      agent_id: string | null;
-      detail: Json | null;
-    })[];
+    events: AlertEventRow[];
     firing: FiringRule[];
     checks: Pick<CheckRow, 'id' | 'name'>[];
     measures?: MeasureAlertView[];
@@ -164,16 +167,14 @@ export function alertsPage(
   const measureFiring = measures.filter((m) => m.enabled && m.firing?.length).length;
   const canAck = can(u, 'alerts.ack');
   const canEdit = can(u, 'alerts.edit');
-  const now = Date.now();
   const firingRows = d.firing.map((f) => {
     const url = `/alerts/state/${f.rule_id}/${f.check_id}/${f.agent_id}`;
-    const since = spanText(now - new Date(f.since).getTime());
     const stage = f.acked_at
       ? html`<span class="chip ok" title="${when(f.acked_at)}">acknowledged by ${f.acked_by}</span>${f.ack_note ? html`<div class="mut small">“${f.ack_note}”</div>` : ''}`
       : f.escalated_at
         ? html`<span class="chip bad">escalated</span>`
         : f.last_notified
-          ? html`<span class="mut">notified ${spanText(now - new Date(f.last_notified).getTime())} ago</span>`
+          ? html`<span class="mut">notified ${timeSince(f.last_notified)} ago</span>`
           : html`<span class="mut">no one notified</span>`;
     return html`<tr>
       <td style="padding-left:18px">${sevChip(f.severity)}</td>
@@ -182,11 +183,11 @@ export function alertsPage(
         const rp = readingParts(f.kind, f.reading);
         return html`${rp.main ? html`<b>${rp.main}</b>` : html`<span class="mut">–</span>`}<div class="mut small">${rp.sub || ruleLimit(f)}</div>`;
       })()}</td>
-      <td>${since}<div class="mut small">${when(f.since)}</div></td>
+      <td>${timeSince(f.since)}<div class="mut small">${when(f.since)}</div></td>
       <td>${stage}${f.tickets?.length ? html`<div class="tkts">${ticketChips(f.tickets)}</div>` : ''}</td>
       <td class="acts"><a class="btn sm" href="${url}">Details</a>${
         canAck && !f.acked_at
-          ? html`<form class="inline ackf" method="post" action="/alerts/ack"><input type="hidden" name="rule_id" value="${f.rule_id}"><input type="hidden" name="check_id" value="${f.check_id}"><input type="hidden" name="agent_id" value="${f.agent_id}"><input type="text" name="note" maxlength="500" placeholder="Note (optional)" aria-label="Note for ${f.rule}"><button class="sm">Acknowledge</button></form>`
+          ? html`<form class="inline ackf" method="post" action="/alerts/ack" autocomplete="off"><input type="hidden" name="rule_id" value="${f.rule_id}"><input type="hidden" name="check_id" value="${f.check_id}"><input type="hidden" name="agent_id" value="${f.agent_id}"><input type="text" name="note" maxlength="500" placeholder="Note (optional)" aria-label="Note for ${f.rule}"><button class="sm">Acknowledge</button></form>`
           : ''
       }</td></tr>`;
   });
@@ -213,7 +214,7 @@ export function alertsPage(
     d.channels.length
       ? d.channels.map(
           (c) =>
-            html`<div class="rule"><div class="grow"><b>${c.name}</b> <span class="chip">${c.kind}</span>${c.enabled ? '' : html` <span class="badge muted">Off</span>`}<div class="cond mono">${channelTarget(c)}</div></div>
+            html`<div class="rule" data-key="${c.id}"><div class="grow"><b>${c.name}</b> <span class="chip">${c.kind}</span>${c.enabled ? '' : html` <span class="badge muted">Off</span>`}<div class="cond mono">${channelTarget(c)}</div></div>
       ${
         canEdit
           ? html`<div class="acts"><a class="btn sm" href="/alerts/channels/${c.id}">Edit</a><form class="inline" method="post" action="/alerts/channels/${c.id}/test"><button class="sm">Send test</button></form>
@@ -251,13 +252,13 @@ export function alertsPage(
       ${
         d.rules.length
           ? html`<div class="card flush">
-        <div class="rulebar"><input type="search" id="rulefilter" placeholder="Filter rules" aria-label="Filter rules">
+        <div class="rulebar"><input type="search" data-filter="tr.rulerow" autocomplete="off" placeholder="Filter rules" aria-label="Filter rules">
         ${
           canEdit
-            ? html`<form id="bulk" method="post" action="/alerts/rules/bulk" class="inline"><select name="action" aria-label="For the selected rules"><option value="">For the selected…</option><option value="enable">Turn on</option><option value="disable">Turn off</option><option value="mute60">Mute for 1 hour</option><option value="mute1440">Mute for 1 day</option><option value="unmute">Unmute</option><option value="delete">Delete</option></select><button class="sm">Apply</button></form>`
+            ? html`<form id="bulk" method="post" action="/alerts/rules/bulk" class="inline" autocomplete="off" data-bulk="rule|rules" data-gone="They stop watching and their open alerts close."><select name="action" data-bulkdo aria-label="For the selected rules"><option value="">For the selected…</option><option value="enable">Turn on</option><option value="disable">Turn off</option><option value="mute60">Mute for 1 hour</option><option value="mute1440">Mute for 1 day</option><option value="unmute">Unmute</option><option value="delete">Delete</option></select><button class="sm">Apply</button></form>`
             : ''
         }</div>
-        <div class="tscroll"><table class="rules"><thead><tr>${canEdit ? html`<th><input type="checkbox" id="rulesall" aria-label="Select all rules"></th>` : ''}<th></th><th>Rule</th><th>Tells</th><th>Lately</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${ruleRows}</tbody></table></div></div>`
+        <div class="tscroll"><table class="rules"><thead><tr>${canEdit ? html`<th><input type="checkbox" data-bulkall="bulk" autocomplete="off" aria-label="Select all rules"></th>` : ''}<th></th><th>Rule</th><th>Tells</th><th>Lately</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${ruleRows}</tbody></table></div></div>`
           : html`<div class="card"><div class="empty"><b>No rules yet</b>Add a rule to be told when a check fails or slows down.${canEdit ? html` <a href="/alerts/rules/new">Start from a template</a>.` : ''}</div></div>`
       }
 
@@ -268,10 +269,7 @@ export function alertsPage(
           ? html`<ul class="tl">${d.events.map((e) => eventItem(e))}</ul>`
           : html`<div class="empty"><b>No events yet</b>Events appear when a rule fires or recovers.</div>`
       }</div></div>
-    ${channelCard}</div>
-    <script>(function(){var f=document.getElementById('rulefilter');if(f)f.addEventListener('input',function(){var q=f.value.toLowerCase();document.querySelectorAll('tr.rulerow').forEach(function(r){r.hidden=q&&r.getAttribute('data-text').indexOf(q)<0})});
-    var a=document.getElementById('rulesall');if(a)a.addEventListener('change',function(){document.querySelectorAll('input[name=ids]').forEach(function(c){if(!c.closest('tr').hidden)c.checked=a.checked})});
-    var b=document.getElementById('bulk');if(b)b.addEventListener('submit',function(e){var n=document.querySelectorAll('input[name=ids]:checked').length,v=b.action.value;if(!v||!n){e.preventDefault();return}if(v==='delete'&&!confirm('Delete '+n+' rule'+(n===1?'':'s')+'?'))e.preventDefault();else document.querySelectorAll('input[name=ids]:checked').forEach(function(c){var h=document.createElement('input');h.type='hidden';h.name='ids';h.value=c.value;b.appendChild(h)})})})();</script>`,
+    ${channelCard}</div>`,
   );
 }
 
@@ -336,17 +334,11 @@ export interface CheckAlerts {
     agent: string;
     tickets: TicketLink[];
   }[];
-  events: (AlertEventRow & {
-    rule_id: string | null;
-    check_id: string | null;
-    agent_id: string | null;
-    detail: Json | null;
-  })[];
+  events: AlertEventRow[];
 }
 
 /** The Alerts tab of a check: what is firing on it, which rules watch it, and what happened lately. */
 export function checkAlertsPanel(u: User, checkId: string, a: CheckAlerts) {
-  const now = Date.now();
   const canEdit = can(u, 'alerts.edit');
   return html`
     <section class="csec"><h2>Firing now</h2>
@@ -357,7 +349,7 @@ export function checkAlertsPanel(u: User, checkId: string, a: CheckAlerts) {
               const rp = readingParts(f.kind, f.reading);
               return html`<tr><td style="padding-left:18px">${sevChip(f.severity)} <a href="/alerts/state/${f.rule_id}/${f.check_id}/${f.agent_id}"><b>${f.rule}</b></a><div class="mut small">${f.agent}</div></td>
           <td>${rp.main ? html`<b>${rp.main}</b>` : '–'}<div class="mut small">${rp.sub || ruleLimit(f)}</div></td>
-          <td>${spanText(now - new Date(f.since).getTime())}<div class="mut small">${when(f.since)}</div></td>
+          <td>${timeSince(f.since)}<div class="mut small">${when(f.since)}</div></td>
           <td>${f.acked_at ? html`<span class="chip ok" title="${when(f.acked_at)}">acknowledged by ${f.acked_by}</span>${f.ack_note ? html`<div class="mut small">“${f.ack_note}”</div>` : ''}` : html`<span class="chip bad">firing</span>`}${f.tickets.length ? html`<div class="tkts">${ticketChips(f.tickets)}</div>` : ''}</td></tr>`;
             },
           )}</tbody></table></div>`
@@ -385,18 +377,9 @@ export interface AlertDetail {
   firing: boolean;
   rule: AlertRuleView;
   check: { id: string; name: string; slug: string; type: string };
+  /** Whose results it is about. Without a name it is about the check as a whole: a rule that wants several locations, or a heartbeat. */
   agent: { id: string; name: string; site: string | null };
-  state: {
-    state: string;
-    since: Date;
-    acked_by: string | null;
-    acked_at: Date | null;
-    ack_note: string | null;
-    last_notified: Date | null;
-    escalated_at: Date | null;
-    reading: string | null;
-    fired_run_uid: string | null;
-  };
+  state: AlertStateRow;
   escalateChannel: string | null;
   tickets: (TicketLink & { created_by?: string; created_at?: Date })[];
   why: string;
@@ -408,27 +391,48 @@ export interface AlertDetail {
     duration_ms: number | null;
     error: string | null;
     reading: string;
+    agent: string;
   }[];
-  events: (AlertEventRow & { detail: Json | null })[];
+  events: AlertEventRow[];
   flash?: string;
 }
 
-function eventItem(
-  e: AlertEventRow & {
-    rule_id?: string | null;
-    check_id?: string | null;
-    agent_id?: string | null;
-    detail?: Json | null;
-  },
-  linked = true,
-) {
+/** What became of telling people about an event: which channels have it, which could not be reached, and what is still to come. */
+function outcome(e: AlertEventRow): Raw | string {
+  if (e.state === 'ack') return 'acknowledged';
+  if (e.state === 'ticket') return 'ticket linked';
+  if (e.delivery_error === 'muted')
+    return e.tell_at ? html`muted; sent at ${when(e.tell_at)} if it is still firing` : 'muted';
+  if (e.tell_at) return 'about to be sent';
+  const told = ((e.detail as Json | null)?.told ?? []) as Told[];
+  if (!told.length) {
+    // nobody was to be told, or it was recorded before channels were
+    if (e.delivered === null) return 'no channel';
+    return e.delivered ? 'delivered' : `delivery failed: ${e.delivery_error}`;
+  }
+  const names = (some: Told[]) => some.map((t) => t.name).join(', ');
+  const [done, waiting] = [
+    told.filter((t) => t.delivered),
+    told.filter((t) => t.delivered === null),
+  ];
+  return [
+    done.length ? `delivered to ${names(done)}` : '',
+    waiting.length ? `on its way to ${names(waiting)}` : '',
+    ...told
+      .filter((t) => t.delivered === false)
+      .map((t) => `${t.name}: delivery failed, ${t.error}${t.again ? '; trying again' : ''}`),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function eventItem(e: AlertEventRow, linked = true) {
   const link =
     linked && e.rule_id && e.check_id && e.agent_id
       ? `/alerts/state/${e.rule_id}/${e.check_id}/${e.agent_id}`
       : null;
-  const told = Array.isArray(e.detail?.told) ? (e.detail!.told as Json[]) : [];
   return html`<li>${dot(e.delivered === false ? 'bad' : /RESOLVED/i.test(String(e.message)) ? 'ok' : e.state === 'ack' || e.state === 'ticket' ? 'off' : 'warn')}<div>${link ? html`<a href="${link}">${e.message}</a>` : e.message}
-    <small>${when(e.ts)} · ${e.state === 'ack' ? 'acknowledged' : e.state === 'ticket' ? 'ticket linked' : e.delivered === null ? 'no channel' : e.delivered ? 'delivered' : html`delivery failed: ${e.delivery_error}`}${told.length > 1 ? html` · ${told.map((t) => `${t.name} ${t.delivered ? '✓' : '✗'}`).join(', ')}` : ''}</small></div></li>`;
+    <small>${when(e.ts)} · ${outcome(e)}</small></div></li>`;
 }
 
 /** Where this alert is being worked in an outside ITSM tool: the linked tickets, and a field to add one while it is firing. */
@@ -465,7 +469,6 @@ function ticketCard(u: User, d: AlertDetail, key: string) {
 
 export function alertDetailPage(u: User, d: AlertDetail) {
   const canAck = can(u, 'alerts.ack');
-  const now = Date.now();
   const s = d.state;
   const since = new Date(s.since).getTime();
   const r = d.rule;
@@ -475,14 +478,31 @@ export function alertDetailPage(u: User, d: AlertDetail) {
     : s.acked_at
       ? html`<span class="chip ok">acknowledged</span>`
       : html`<span class="chip bad">firing</span>`;
-  const nextReminder =
-    d.firing && !s.acked_at && r.renotify_minutes && s.last_notified
-      ? Math.max(0, new Date(s.last_notified).getTime() + r.renotify_minutes * 60000 - now)
-      : null;
-  const nextEscalation =
-    d.firing && !s.acked_at && !s.escalated_at && r.escalate_after_minutes && d.escalateChannel
-      ? Math.max(0, since + r.escalate_after_minutes * 60000 - now)
-      : null;
+  // when people hear of it again if nobody takes it on, by the clock (see alertremind.ts)
+  const waiting = d.firing && !s.acked_at && r.enabled;
+  const time = (t: Date | null) => (t ? new Date(t).getTime() : 0);
+  const due = (from: number, minutes: number) =>
+    timeUntil(new Date(Math.max(from + minutes * 60_000, r.muted ? time(r.muted_until) : 0)));
+  const reminder =
+    waiting && r.renotify_minutes && (r.channel_name || r.extra_channels.length)
+      ? due(
+          Math.max(time(s.told_at), time(s.last_notified), time(s.reminded_at)) || since,
+          r.renotify_minutes,
+        )
+      : '';
+  const escalation =
+    waiting && !s.escalated_at && r.escalate_after_minutes && d.escalateChannel
+      ? due(Math.max(since, time(s.told_at)), r.escalate_after_minutes)
+      : '';
+  // how long it went on, once it is over: its last event knows when it began
+  const end = d.events.find((e) => e.state === 'ok');
+  const began = (end?.detail as Json | null)?.since;
+  const at = d.agent.name
+    ? ` from ${d.agent.name}${d.agent.site ? ` (${d.agent.site})` : ''}`
+    : r.min_agents
+      ? ' from several locations'
+      : '';
+  const places = !d.agent.name && d.check.type !== 'heartbeat';
   const channels = channelsOf(r);
   const kpi = (label: string, val: Raw | string, sub: Raw | string = '') =>
     html`<div class="kpi"><span class="v">${val}</span><span class="l">${label}${sub ? html`<br>${sub}` : ''}</span></div>`;
@@ -491,12 +511,20 @@ export function alertDetailPage(u: User, d: AlertDetail) {
     u,
     '/alerts',
     html`
-    ${head(r.name, html`${stage} ${sevChip(r.severity)} <a href="/checks/${d.check.id}">${d.check.name}</a> from ${d.agent.name}${d.agent.site ? ` (${d.agent.site})` : ''}`, html`${d.firing ? html`<button type="button" class="btn" data-ask="${`Explain the alert "${r.name}" on the check "${d.check.name}": what started it, and what the recent results show.`}">Explain with Argus</button> ` : ''}<a class="btn" href="/alerts/rules/${r.id}">Edit the rule</a>`)}
+    ${head(r.name, html`${stage} ${sevChip(r.severity)} <a href="/checks/${d.check.id}">${d.check.name}</a>${at}`, html`${d.firing ? html`<button type="button" class="btn" data-ask="${`Explain the alert "${r.name}" on the check "${d.check.name}": what started it, and what the recent results show.`}">Explain with Argus</button> ` : ''}<a class="btn" href="/alerts/rules/${r.id}">Edit the rule</a>`)}
     ${d.flash ? html`<div class="note">${d.flash}</div>` : ''}
     <div class="card"><p style="margin:0">This alert ${d.firing ? 'fires' : 'fired'} when the check ${ruleCondition(r)}${r.error_contains ? html`, and the error contains “${r.error_contains}”` : ''}.</p>
       ${r.description ? html`<p class="mut" style="margin:6px 0 0">${r.description}</p>` : ''}</div>
     <div class="grid">
-      ${kpi(d.firing ? 'Firing for' : 'Fired for', spanText((d.firing ? now : since) - since), html`since ${when(s.since)}`)}
+      ${
+        d.firing
+          ? kpi('Firing for', timeSince(s.since), html`since ${when(s.since)}`)
+          : kpi(
+              'Lasted',
+              end && began ? spanText(time(end.ts) - time(began as Date)) : '–',
+              html`until ${when(s.since)}`,
+            )
+      }
       ${(() => {
         const rp = readingParts(r.kind, s.reading);
         return kpi(
@@ -505,10 +533,10 @@ export function alertDetailPage(u: User, d: AlertDetail) {
           rp.sub || ruleLimit({ kind: r.kind, threshold: r.threshold }),
         );
       })()}
-      ${kpi('Tells', channels.replace(/^notify /, '') || '–', r.muted ? html`muted until ${when(r.muted_until)}` : s.last_notified ? html`last told ${spanText(now - new Date(s.last_notified).getTime())} ago` : 'not told yet')}
-      ${nextReminder !== null ? kpi('Next reminder', nextReminder ? `in ${spanText(nextReminder)}` : 'with the next run', html`every ${r.renotify_minutes} min until acknowledged`) : ''}
-      ${nextEscalation !== null ? kpi('Escalates', nextEscalation ? `in ${spanText(nextEscalation)}` : 'with the next run', html`to ${d.escalateChannel} unless acknowledged`) : ''}
-      ${s.escalated_at ? kpi('Escalated', spanText(now - new Date(s.escalated_at).getTime()) + ' ago', `to ${d.escalateChannel}`) : ''}
+      ${kpi('Tells', channels.replace(/^notify /, '') || '–', r.muted ? html`muted until ${when(r.muted_until)}` : s.last_notified ? html`last told ${timeSince(s.last_notified)} ago` : d.firing ? 'not told yet' : '')}
+      ${reminder && kpi('Next reminder', reminder, `every ${r.renotify_minutes} min until acknowledged`)}
+      ${escalation && kpi('Escalates', escalation, `to ${d.escalateChannel} unless acknowledged`)}
+      ${s.escalated_at ? kpi('Escalated', html`${timeSince(s.escalated_at)} ago`, `to ${d.escalateChannel}`) : ''}
     </div>
     ${
       d.firing && canAck
@@ -529,14 +557,14 @@ export function alertDetailPage(u: User, d: AlertDetail) {
     ${ticketCard(u, d, key)}
     ${d.why ? html`<div class="card"><h2 style="margin-top:0">What we think is going on</h2><p style="margin:0">${d.why}</p></div>` : ''}
     ${d.changes ? html`<div class="card"><h2 style="margin-top:0">What changed just before</h2><p style="margin:0">${d.changes}</p></div>` : ''}
-    <h2>Latest runs from ${d.agent.name}</h2>
-    <div class="card flush"><table><thead><tr><th style="padding-left:18px">Run</th><th>Result</th><th>Reading</th><th>Time</th><th>Error</th></tr></thead><tbody>${
+    <h2>Latest runs${d.agent.name ? ` from ${d.agent.name}` : ''}</h2>
+    <div class="card flush"><table><thead><tr><th style="padding-left:18px">Run</th>${places ? html`<th>Location</th>` : ''}<th>Result</th><th>Reading</th><th>Time</th><th>Error</th></tr></thead><tbody>${
       d.runs.length
         ? d.runs.map(
             (x) =>
-              html`<tr><td style="padding-left:18px"><a href="/runs/${x.uid}">${when(x.ts)}</a>${x.uid === s.fired_run_uid ? html` <span class="chip">tripped it</span>` : ''}</td><td><span class="badge ${x.status === 'passed' ? 'ok' : x.status === 'failed' ? 'bad' : 'muted'}">${x.status.charAt(0).toUpperCase() + x.status.slice(1)}</span></td><td>${x.reading || '–'}</td><td>${x.duration_ms != null ? `${x.duration_ms} ms` : '–'}</td><td class="small">${x.error ?? ''}</td></tr>`,
+              html`<tr><td style="padding-left:18px"><a href="/runs/${x.uid}">${when(x.ts)}</a>${x.uid === s.fired_run_uid ? html` <span class="chip">tripped it</span>` : ''}</td>${places ? html`<td>${x.agent || '–'}</td>` : ''}<td><span class="badge ${x.status === 'passed' ? 'ok' : x.status === 'failed' ? 'bad' : 'muted'}">${x.status.charAt(0).toUpperCase() + x.status.slice(1)}</span></td><td>${x.reading || '–'}</td><td>${x.duration_ms != null ? `${x.duration_ms} ms` : '–'}</td><td class="small">${x.error ?? ''}</td></tr>`,
           )
-        : html`<tr><td colspan="5" class="mut" style="padding:14px 18px">No runs yet.</td></tr>`
+        : html`<tr><td colspan="${places ? 6 : 5}" class="mut" style="padding:14px 18px">No runs yet.</td></tr>`
     }</tbody></table></div>
     <h2>Timeline</h2><div class="card">${
       d.events.length

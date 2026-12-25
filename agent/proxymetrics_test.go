@@ -165,9 +165,7 @@ func TestProxyPathHops(t *testing.T) {
 		t.Fatalf("no hops when turned off: %v", p)
 	}
 	delete(c.Config, "proxy_path")
-	pathMu.Lock()
-	pathCache = map[string]cachedPath{} // the first call's own measurement is not what is asked about
-	pathMu.Unlock()
+	forgetPaths() // the first call's own measurement is not what is asked about
 	p, _ := decode(t, withProxyMetrics(c, runOutput{}))["proxy"].(map[string]any)
 	if hs, _ := p["hops"].([]any); len(hs) == 0 {
 		t.Fatalf("hops expected: %v", p)

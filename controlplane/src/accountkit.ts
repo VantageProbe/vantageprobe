@@ -14,8 +14,8 @@ import { emailReady, type Mailer } from './mailer';
 import { safeEq } from './auth';
 import { decryptSecret, secretsKey } from './secrets';
 
-export const isUuid = (s: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+export { isUuid } from './uuid';
+
 export const USERNAME = /^[A-Za-z0-9][A-Za-z0-9._@-]{1,60}$/;
 
 // A few wrong passwords from one address for one name pause that pair for a while.

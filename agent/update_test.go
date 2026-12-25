@@ -73,7 +73,7 @@ func newRelease(t *testing.T, binary, latest string) *release {
 		_, _ = w.Write(body)
 		_ = zw.Close()
 	} else {
-		gz := gzip.NewWriter(&buf)
+		gz, _ := gzip.NewWriterLevel(&buf, gzip.NoCompression) // which takes the race detector ten seconds per release otherwise
 		tw := tar.NewWriter(gz)
 		_ = tw.WriteHeader(&tar.Header{Name: exeName, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 		_, _ = tw.Write(body)
@@ -113,8 +113,7 @@ func TestSelfUpdateReplacesTheBinaryAndRefusesBadReleases(t *testing.T) {
 	t.Setenv("UPDATE_PUBLIC_KEY", "") // these releases are unsigned; a key in the environment (the release job has one) would refuse them
 	dir := t.TempDir()
 	oldBin, newBin := buildAgent(t, dir, "1.0.0"), buildAgent(t, dir, "1.1.0")
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	target := filepath.Join(dir, "installed-agent")
 	if runtime.GOOS == "windows" {
 		target += ".exe"

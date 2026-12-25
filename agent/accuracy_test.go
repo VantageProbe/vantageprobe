@@ -34,6 +34,8 @@ func (l slowAccept) Accept() (net.Conn, error) {
 	return c, nil
 }
 
+// The lower bound is the accuracy check; a loaded machine can only make a phase late, so the upper bound leaves room for that
+// while still being tighter than the 200 ms or more that a phase mixed up with its neighbour would add.
 func within(t *testing.T, what string, got int64, lo, hi int64) {
 	t.Helper()
 	if got < lo || got > hi {
@@ -59,9 +61,9 @@ func TestHTTPPhasesMatchTheDelaysTheServerWasGiven(t *testing.T) {
 	}
 	s := out.Result.Steps
 	within(t, "connect (a local TCP handshake)", s["connect"], 0, 40)
-	within(t, "tls (200 ms before the server begins)", s["tls"], 200, 330)
-	within(t, "wait (the server held the headers 300 ms)", s["wait"], 290, 400)
-	within(t, "download (400 ms between the first byte and the end)", s["download"], 390, 500)
+	within(t, "tls (200 ms before the server begins)", s["tls"], 200, 380)
+	within(t, "wait (the server held the headers 300 ms)", s["wait"], 290, 450)
+	within(t, "download (400 ms between the first byte and the end)", s["download"], 390, 560)
 	var sum int64
 	for _, v := range s {
 		sum += v

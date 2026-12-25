@@ -3,8 +3,8 @@ import { CITIES, PROVIDER_NAMES } from './regions';
 import type { User } from './auth';
 import { can } from './permissions';
 import type { AgentRow } from './dbtypes';
-import type { Warning } from './agenthealth';
-import { ago, dot, html, layout, raw, type Raw } from './views';
+import { parseHealth, type Warning } from './agenthealth';
+import { dot, html, layout, raw, type Raw, timeAgo, timeSince } from './views';
 import { fmtMemory, parseSysinfo, sysinfoRows } from './agentsysinfo';
 import { parseUsage, usageText } from './agentusage';
 import { agentDownloads } from './downloads';
@@ -42,8 +42,9 @@ export type AgentListRow = Pick<
   | 'echo_port'
   | 'sysinfo'
   | 'sysinfo_at'
+  | 'last_seen'
+  | 'health_at'
 > & {
-  age: string | null; // seconds since it was last seen, as numeric text
   online: boolean;
   echo_host: string | null;
   warnings: Warning[];
@@ -53,9 +54,18 @@ export type AgentListRow = Pick<
 function systemBlock(a: AgentListRow) {
   const s = parseSysinfo(a.sysinfo);
   if (!s) return ''; // the card already says the machine is not reported yet
-  return html`<h3 class="fd-h">The machine <span class="mut">reported ${a.sysinfo_at ? ago((Date.now() - new Date(a.sysinfo_at).getTime()) / 1000) : ''}</span></h3>
+  return html`<h3 class="fd-h">The machine <span class="mut">reported ${a.sysinfo_at ? timeAgo(a.sysinfo_at) : ''}</span></h3>
     <dl class="fd-facts">${sysinfoRows(s).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
     ${s.interfaces.length ? html`<table class="fd-nics"><thead><tr><th>Interface</th><th>Addresses</th></tr></thead><tbody>${s.interfaces.map((i) => html`<tr><td class="mono">${i.name}</td><td class="mono">${i.addresses.join(', ')}</td></tr>`)}</tbody></table>` : ''}`;
+}
+
+/** How long an agent that is online has been running, or since when one that is not has been gone. */
+function lastHeard(a: AgentListRow) {
+  if (!a.online) return html`Last seen ${timeAgo(a.last_seen)}`;
+  const up = parseHealth(a.health)?.uptime_s;
+  return a.health_at && typeof up === 'number'
+    ? html`Up ${timeSince(new Date(Math.round((a.health_at.getTime() - up * 1000) / 60_000) * 60_000))}`
+    : '';
 }
 
 /** What running the agent costs the machine, as the agent measured it at its last heartbeat. */
@@ -159,7 +169,7 @@ function fleet(l: AgentListing, view: AgentView) {
         <p class="where">${placeLine(a.site, place) || html`<span class="mut">No site or location</span>`}</p>
         ${specs.length ? html`<ul class="specs">${specs.map((x) => html`<li>${x}</li>`)}</ul>` : html`<p class="mut small">The machine is not reported yet</p>`}
         ${a.warnings.length ? html`<p class="warnline ${a.warnings.some((w) => w.level === 'bad') ? 'bad' : 'warn'}" title="${a.warnings.map((w) => w.text).join('\n')}"><span class="wi" aria-hidden="true">!</span>${a.warnings[0].title}${a.warnings.length > 1 ? html` <span class="mut">and ${a.warnings.length - 1} more</span>` : ''}</p>` : ''}
-        <footer><span class="mut">${a.online ? 'Seen' : 'Last seen'} ${ago(a.age)}</span>${a.version ? html`<span class="mono mut">${a.version}</span>` : ''}<button type="button" class="sm fr-open" aria-expanded="false">Details</button></footer></article>`;
+        <footer><span class="mut">${lastHeard(a)}</span>${a.version ? html`<span class="mono mut">${a.version}</span>` : ''}<button type="button" class="sm fr-open" aria-expanded="false">Details</button></footer></article>`;
     })}
     </div>`
         : html`<div class="card"><div class="empty"><b>No agent matches</b><a href="/agents">Show all ${l.total} agents</a></div></div>`

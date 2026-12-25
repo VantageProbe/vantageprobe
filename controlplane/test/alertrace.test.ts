@@ -1,7 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { addCheckVia, makeApp, type TestCtx } from './helpers';
-import { evaluateAlerts } from '../src/alerts';
+import { addCheckVia, lookAtRules, makeApp, type TestCtx } from './helpers';
 
 describe('two results for one rule arriving together', () => {
   let ctx: TestCtx;
@@ -35,42 +34,35 @@ describe('two results for one rule arriving together', () => {
       [c.id, a.id, a.name],
     );
     sent = 0;
-    // Both evaluators are held right after they read the rule's state, until the other has read it too: each therefore believes it is the
-    // one that sees the problem first. Without a conditional claim on the write, both notify.
-    let waiting: (() => void)[] = [];
-    const gate = new Proxy(ctx.db, {
-      get(t, k, r) {
-        if (k !== 'query') return Reflect.get(t, k, r);
-        return async (sql: string, ...rest: unknown[]) => {
-          const res = await (t.query as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
-          if (
-            /FROM alert_state WHERE rule_id/.test(String(sql)) &&
-            /^\s*SELECT/.test(String(sql))
-          ) {
-            await new Promise<void>((go) => {
-              waiting.push(go);
-              if (waiting.length === 2) {
-                const w = waiting;
-                waiting = [];
-                for (const f of w) f();
-              }
-            });
-          }
-          return res;
-        };
+    // Two servers look at the result at the same moment. Each is held right after it read which alerts are firing, until the other has read it
+    // too, so both believe they are the first to see the problem. Only a change that is made from what was read keeps one of them quiet.
+    const waiting: (() => void)[] = [];
+    let held = 0;
+    const server = () => ({
+      cfg: ctx.cfg,
+      fetch: async () => {
+        sent++;
+        return { ok: true, status: 200 };
       },
+      db: new Proxy(ctx.db, {
+        get(t, k, r) {
+          if (k !== 'query') return Reflect.get(t, k, r);
+          return async (sql: string, ...rest: unknown[]) => {
+            const res = await (t.query as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
+            if (held < 2 && /^\s*SELECT[\s\S]*FROM alert_state s JOIN agents/.test(sql)) {
+              held++;
+              await new Promise<void>((go) => {
+                waiting.push(go);
+                if (waiting.length === 2) for (const f of waiting) f();
+              });
+            }
+            return res;
+          };
+        },
+      }),
     });
-    const eval2 = () =>
-      evaluateAlerts(
-        gate,
-        ctx.cfg,
-        { checkId: c.id, checkSlug: c.slug, agentId: a.id, agentName: a.name, runUid: 'race-1' },
-        (async () => {
-          sent++;
-          return { ok: true, status: 200 };
-        }) as never,
-      );
-    await Promise.all([eval2(), eval2()]);
+    await Promise.all([lookAtRules(server(), c.id, a.id), lookAtRules(server(), c.id, a.id)]);
+    assert.equal(held, 2, 'both had read the state before either wrote');
     assert.equal(sent, 1);
     const rows = (
       await ctx.db.query(`SELECT count(*)::int AS n FROM alert_events WHERE state = 'firing'`)

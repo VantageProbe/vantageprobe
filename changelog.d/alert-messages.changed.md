@@ -1,0 +1,1 @@
+**Alert messages say what went wrong.** The standard text now carries the error in plain words with what it usually points at, how the other locations are doing, how long the problem lasted, and a link to the run. New template fields: `what`, `others`, `lasted` and `alert_link`. Nobody waits for the longer explanation: when it takes over three seconds the message goes without it.

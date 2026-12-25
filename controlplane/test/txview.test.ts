@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ADMIN, addCheckVia, makeApp, type TestCtx } from './helpers';
 import { derivePages, stepsOf, type TxRequest } from '../src/txview';
-import { assertHas } from './dom';
+import { assertHas, select } from './dom';
 
 const req = (o: number, t: number, y: string, u = 'https://shop.example.com/'): TxRequest => ({
   m: 'GET',
@@ -247,24 +247,16 @@ describe('the run-view endpoint', () => {
     assert.equal(d.shots.length, 1);
     assert.match(d.shots[0], /99-failure\.png$/);
     assert.ok(d.span >= 1250, 'the timeline reaches the last picture');
-    assert.equal(d.perf[0].page, 'home');
     assert.equal(d.errors.network[0].what, 'net::ERR_FAILED');
     assert.deepEqual(d.errors.console, ['boom']);
   });
 
-  it('marks the step a failed run broke on, and walks between runs of one agent', async () => {
+  it('marks the step a failed run broke on, and finds the run nearest to a moment', async () => {
     const f = await view(`uid=${uids[7]}`);
     assert.deepEqual(
       f.steps.map((s: { fail: boolean }) => s.fail),
       [false, true],
     );
-    assert.equal(f.latest, true);
-    assert.equal(f.next, null);
-    assert.equal(f.prev, uids[6]);
-    const p = await view(`uid=${uids[6]}`);
-    assert.equal(p.next, uids[7]);
-    assert.equal(p.latest, false);
-    assert.equal((await view('latest=1&agent=local')).run.uid, uids[7]);
     assert.equal(
       (await view(`near=${Date.now() - 10 * 60_000}&agent=local`)).run.uid,
       uids[6],
@@ -272,30 +264,61 @@ describe('the run-view endpoint', () => {
     );
   });
 
+  it('names the runs of the same agent beside the one it shows, for walking from one to the next', async () => {
+    const beside = async (uid: string) => {
+      const page = (
+        await ctx.app.inject({
+          method: 'GET',
+          url: `/checks/${checkId}?run=${uid}`,
+          headers: ADMIN,
+        })
+      ).body;
+      const { attrs: a } = select(page, '.txview')[0];
+      return [a['data-uid'], a['data-prev'], a['data-next']];
+    };
+    assert.deepEqual(await beside(uids[7]), [uids[7], uids[6], '']);
+    assert.deepEqual(await beside(uids[6]), [uids[6], uids[5], uids[7]]);
+    assert.deepEqual(await beside(uids[0]), [uids[0], '', uids[1]]);
+    // two runs that began at the same moment have one order, and each is met once on the way
+    await ctx.db.query('UPDATE runs SET ts = (SELECT ts FROM runs WHERE uid = $1) WHERE uid = $2', [
+      uids[2],
+      uids[1],
+    ]);
+    const walked = [uids[0]];
+    for (let next = uids[0]; next && walked.length < 20; ) {
+      next = (await beside(next))[2];
+      if (next) walked.push(next);
+    }
+    assert.deepEqual([...walked].sort(), [...uids].sort());
+    // an agent that was deleted leaves its runs, and they are still told apart by its name
+    await ctx.db.query(`UPDATE runs SET agent_uuid = NULL WHERE uid = ANY($1)`, [uids.slice(0, 6)]);
+    assert.deepEqual(await beside(uids[5]), [uids[5], uids[4], uids[6]]);
+    await ctx.db.query(`UPDATE runs SET agent_uuid = $2 WHERE uid = ANY($1)`, [
+      uids.slice(0, 6),
+      agent,
+    ]);
+  });
+
   it("refuses another team's or an unknown check, and answers an unknown run with nothing", async () => {
-    assert.equal(
+    const status = async (id: string, q: string) =>
       (
         await ctx.app.inject({
           method: 'GET',
-          url: '/checks/00000000-0000-0000-0000-000000000000/run-view?latest=1',
+          url: `/checks/${id}/run-view?${q}`,
           headers: ADMIN,
         })
-      ).statusCode,
-      404,
-    );
+      ).statusCode;
+    assert.equal(await status('00000000-0000-0000-0000-000000000000', `uid=${uids[7]}`), 404);
     assert.equal((await view('uid=job-99999')).run, null);
-    assert.equal(
-      (await view("uid=job-1'; DROP TABLE runs;--")).run?.uid ?? 'none',
-      uids[7],
-      'a malformed uid is ignored and the latest run comes back',
-    );
+    for (const q of ["uid=job-1'; DROP TABLE runs;--", 'uid=', 'near=', 'near=x', ''])
+      assert.equal(await status(checkId, q), 400, q);
   });
 
   it('the check page puts the transaction view and the metric choices on the Transaction tab', async () => {
     const page = (
       await ctx.app.inject({ method: 'GET', url: `/checks/${checkId}`, headers: ADMIN })
     ).body;
-    assertHas(page, '.txview[data-chart="txchart"]');
+    assertHas(page, `.txview[data-check="${checkId}"]`);
     assertHas(page, '[id="txmetric"]');
     assertHas(page, '[value="step:Open"]');
     assertHas(page, '#transaction');

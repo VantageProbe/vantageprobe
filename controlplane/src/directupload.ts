@@ -1,7 +1,8 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { mapLimit } from './coalesce';
 import { MIN_PACK_BYTES, PACKED, packable, safeRel } from './evidence';
-import { mapLimit, type S3 } from './s3';
+import type { S3 } from './s3';
 
 /**
  * Evidence that goes from the agent straight to the object store. The control plane decides what may be uploaded and where (it hands out one

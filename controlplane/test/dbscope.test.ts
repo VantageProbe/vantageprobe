@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { asSystem, connect, migrate, setScopeOrg, type ScopedPool } from '../src/db';
 import { scopeHook } from '../src/db';
-import { bulkInsert } from '../src/ingest';
+import { bulkInsert, cut } from '../src/bulk';
 import { makeApp, TEST_DB, type TestCtx } from './helpers';
 
 const inScope = <T>(org: string | null, fn: () => Promise<T>): Promise<T> =>
@@ -174,29 +174,6 @@ describe('bulkInsert', () => {
         return ctx.db.query(sql, p as never[]);
       },
     };
-    const rows = Array.from({ length: 2500 }, (_, i) => [
-      'u1',
-      i,
-      i % 3 === 0 ? null : `step "${i}", with {braces} and 'quotes'`,
-      `https://x.test/${i}?a=1,2`,
-      'x.test',
-      null,
-      'GET',
-      200,
-      'script',
-      i,
-      null,
-      null,
-      null,
-      5,
-      6,
-      11,
-      100,
-      i % 2
-        ? JSON.stringify({ 'content-type': 'text/js', note: 'a "quoted", {tricky} value' })
-        : null,
-      null,
-    ]);
     const run = (
       await ctx.db.query(
         `INSERT INTO runs (uid, run_id, ts, test_id, status, org_id) VALUES ('u1','u1',now(),'t','passed',(SELECT id FROM orgs LIMIT 1)) RETURNING org_id, ts`,
@@ -205,53 +182,31 @@ describe('bulkInsert', () => {
     await bulkInsert(
       wrapped,
       'run_requests',
-      [
-        'run_uid',
-        'seq',
-        'step',
-        'url',
-        'domain',
-        'provider',
-        'method',
-        'status',
-        'resource_type',
-        'start_ms',
-        'dns_ms',
-        'connect_ms',
-        'ssl_ms',
-        'wait_ms',
-        'receive_ms',
-        'total_ms',
-        'bytes',
-        'req_headers',
-        'res_headers',
-        'org_id',
-        'ts',
-      ],
-      [
-        'text',
-        'int4',
-        'text',
-        'text',
-        'text',
-        'text',
-        'text',
-        'int4',
-        'text',
-        'int4',
-        'int4',
-        'int4',
-        'int4',
-        'int4',
-        'int4',
-        'int4',
-        'int4',
-        'jsonb',
-        'jsonb',
-        'uuid',
-        'timestamptz',
-      ],
-      rows.map((r) => [...r, run.org_id, run.ts]),
+      {
+        run_uid: 'text',
+        seq: 'int4',
+        step: 'text',
+        url: 'text',
+        method: 'text',
+        status: 'int4',
+        dns_ms: 'int4',
+        req_headers: 'jsonb',
+        org_id: 'uuid',
+        ts: 'timestamptz',
+      },
+      Array.from({ length: 2500 }, (_, i) => ({
+        run_uid: 'u1',
+        seq: i,
+        step: i % 3 === 0 ? null : `step "${i}", with {braces} and 'quotes'`,
+        url: `https://x.test/${i}?a=1,2`,
+        method: 'GET',
+        status: 200,
+        dns_ms: null,
+        req_headers:
+          i % 2 ? { 'content-type': 'text/js', note: 'a "quoted", {tricky} value' } : null,
+        org_id: run.org_id,
+        ts: run.ts,
+      })),
     );
     assert.equal(calls, 1, 'one statement');
     const got = await ctx.db.query(
@@ -269,6 +224,54 @@ describe('bulkInsert', () => {
     });
   });
 
+  it('fits what a column cannot hold into it, so one odd value never fails the statement for the other rows', async () => {
+    await ctx.db.query(`CREATE TABLE odd (n int, t text, i int, r real, d jsonb)`);
+    const values = [
+      'plain',
+      'nul \u0000 inside',
+      'half an emoji \ud83d',
+      'a backslash and u0000: \\u0000',
+      '\ud83d\ude00 whole',
+    ];
+    await bulkInsert(
+      ctx.db,
+      'odd',
+      { n: 'int4', t: 'text', i: 'int4', r: 'float4', d: 'jsonb' },
+      values.map((t, n) => ({
+        n,
+        t,
+        i: [1e300, -1e300, 2.5, Number.NaN, 7][n],
+        r: [1e300, -1e300, 1e-300, Number.NaN, 0.1][n],
+        d: { [t]: t, n: 1e300 },
+      })),
+    );
+    const got = (await ctx.db.query('SELECT t, i, r, d FROM odd ORDER BY n')).rows;
+    const kept = [values[0], 'nul \ufffd inside', 'half an emoji \ufffd', values[3], values[4]];
+    assert.deepEqual(
+      got.map((g) => g.t),
+      kept,
+    );
+    assert.deepEqual(
+      got.map((g) => g.i),
+      [2147483647, -2147483648, 3, null, 7],
+    );
+    assert.deepEqual(
+      got.map((g) => g.r),
+      [3.4e38, -3.4e38, 0, null, 0.1],
+    );
+    assert.deepEqual(
+      got.map((g) => g.d),
+      kept.map((t) => ({ [t]: t, n: 1e300 })),
+    );
+  });
+
+  it('cuts a text without splitting a character that takes two', () => {
+    assert.equal(cut('abc', 5), 'abc');
+    assert.equal(cut('abcdef', 3), 'abc');
+    assert.equal(cut('ab\ud83d\ude00cd', 3), 'ab');
+    assert.equal(cut('ab\ud83d\ude00cd', 4), 'ab\ud83d\ude00');
+  });
+
   it('does nothing for no rows', async () => {
     let calls = 0;
     await bulkInsert(
@@ -279,8 +282,7 @@ describe('bulkInsert', () => {
         },
       },
       'run_steps',
-      ['run_uid', 'step', 'ms'],
-      ['text', 'text', 'int4'],
+      { run_uid: 'text', step: 'text', ms: 'int4' },
       [],
     );
     assert.equal(calls, 0);

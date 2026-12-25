@@ -1,0 +1,1 @@
+**Terraform provider: updated network libraries.** The provider was built with versions of the gRPC and Go network libraries that have known security flaws, one of them rated critical. It now uses the fixed versions. Building the provider from source needs Go 1.26.

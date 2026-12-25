@@ -1,4 +1,5 @@
 import type { Db } from './db';
+import { ALERT_PLACE } from './systemagent';
 
 export interface AlertTicket {
   id: string;
@@ -98,8 +99,8 @@ export async function alertsOfCheck(db: Db, orgId: string, checkId: string) {
     ),
     db.query(
       `SELECT s.rule_id, s.check_id, s.agent_id, r.name AS rule, r.severity, r.kind, r.threshold::text AS threshold, s.since, s.reading, s.acked_by, s.acked_at, s.ack_note,
-              (CASE WHEN a.system THEN 'several locations' ELSE a.name END) AS agent
-       FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id JOIN agents a ON a.id = s.agent_id
+              ${ALERT_PLACE} AS agent
+       FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id JOIN checks c ON c.id = s.check_id JOIN agents a ON a.id = s.agent_id
        WHERE s.check_id = $2 AND s.state = 'firing' AND r.org_id = $1 ORDER BY (r.severity = 'critical') DESC, s.since`,
       [orgId, checkId],
     ),

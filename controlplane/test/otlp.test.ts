@@ -22,6 +22,7 @@ describe('OpenTelemetry export', () => {
       }) as never,
     );
     ctx = await makeApp({}, undefined, undefined, { otlp: exporter });
+    await ctx.db.query(`UPDATE agents SET provider = 'aws', region = 'eu-west-1'`);
     await addCheckVia(ctx, {
       name: 'Checkout',
       slug: 'checkout',
@@ -116,6 +117,11 @@ describe('OpenTelemetry export', () => {
         attr(dur[0], 'vantageprobe.site'),
       ],
       ['checkout', 'http', 'main', 'local', 'hq'],
+    );
+    assert.deepEqual(
+      [attr(dur[0], 'cloud.provider'), attr(dur[0], 'cloud.region')],
+      ['aws', 'eu-west-1'],
+      'where the agent runs',
     );
     const steps = byName['vantageprobe.check.step.duration'].gauge.dataPoints;
     assert.deepEqual(

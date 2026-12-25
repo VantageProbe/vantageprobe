@@ -3,6 +3,15 @@ import type { Db } from './db';
 import type { ChartSpec } from './charts';
 import { vitalByKey } from './vitals';
 import { agentColors } from './agentcolor';
+import {
+  dataNumber,
+  HOPS,
+  JITTER,
+  LOSS,
+  PROXY_JITTER,
+  PROXY_LATENCY,
+  PROXY_LOSS,
+} from './netnumbers';
 
 import { PHASE_COLOR, SEQUENTIAL_TYPES, stepLabel } from './stepphases';
 
@@ -67,23 +76,18 @@ export const NET_METRICS = {
 export type NetMetric = keyof typeof NET_METRICS;
 const isNet = (s: string): s is NetMetric => s in NET_METRICS;
 
-const jnum = (...path: string[]) => {
-  const at = `r.extra #> '{data,${path.join(',')}}'`;
-  return `(CASE WHEN jsonb_typeof(${at}) = 'number' THEN (${at})::float8 END)`;
-};
 const NET_SQL: Record<NetMetric, string> = {
-  'net:loss': 'r.dest_loss_pct',
-  'net:jitter': jnum('jitter_ms'),
-  'net:hops': jnum('hop_count'),
-  // only when the run went through a proxy that was measured
-  'proxy:loss': `(CASE WHEN r.extra #> '{data,proxy,used}' = 'true'::jsonb THEN ${jnum('proxy', 'loss_pct')} END)`,
-  'proxy:latency': `(CASE WHEN r.extra #> '{data,proxy,used}' = 'true'::jsonb THEN ${jnum('proxy', 'avg_ms')} END)`,
-  'proxy:jitter': `(CASE WHEN r.extra #> '{data,proxy,used}' = 'true'::jsonb THEN ${jnum('proxy', 'jitter_ms')} END)`,
+  'net:loss': LOSS,
+  'net:jitter': JITTER,
+  'net:hops': HOPS,
+  'proxy:loss': PROXY_LOSS,
+  'proxy:latency': PROXY_LATENCY,
+  'proxy:jitter': PROXY_JITTER,
   // the operating system's own counters for the check's connection (Linux agents, HTTP and API checks)
-  'tcp:retrans_pct': jnum('tcp', 'retransmit_pct'),
-  'tcp:retrans': jnum('tcp', 'retransmits'),
-  'tcp:rtt': jnum('tcp', 'rtt_ms'),
-  'tcp:ooo': jnum('tcp', 'out_of_order'),
+  'tcp:retrans_pct': dataNumber('tcp', 'retransmit_pct'),
+  'tcp:retrans': dataNumber('tcp', 'retransmits'),
+  'tcp:rtt': dataNumber('tcp', 'rtt_ms'),
+  'tcp:ooo': dataNumber('tcp', 'out_of_order'),
 };
 export const parseMetric = (v: unknown): Metric => {
   const s = String(v ?? '');

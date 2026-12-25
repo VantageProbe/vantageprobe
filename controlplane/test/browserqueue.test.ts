@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { AGENT_AUTH, makeApp, type TestCtx } from './helpers';
-import { queuedMs } from '../src/ingest';
+import { queuedMs } from '../src/resultrows';
 import { dueTick, newPairsTick } from '../src/scheduler';
 import { browserAgents } from '../src/recording';
 

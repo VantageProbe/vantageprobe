@@ -1,5 +1,6 @@
 import type { Db } from './db';
 import { moreMetrics } from './metricsmore';
+import { ALERT_PLACE } from './systemagent';
 
 const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"');
 const line = (name: string, labels: Record<string, string>, value: number) =>
@@ -39,7 +40,7 @@ export async function metricsText(db: Db, orgId: string | null): Promise<string>
       [o],
     ),
     db.query(
-      `SELECT og.slug AS team, r.name AS rule, c.slug AS check, (CASE WHEN a.system THEN (CASE WHEN c.type = 'heartbeat' THEN 'heartbeat' ELSE 'several locations' END) ELSE a.name END) AS agent FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id
+      `SELECT og.slug AS team, r.name AS rule, c.slug AS check, ${ALERT_PLACE} AS agent FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id
               JOIN checks c ON c.id = s.check_id JOIN agents a ON a.id = s.agent_id JOIN orgs og ON og.id = c.org_id
               WHERE s.state = 'firing' AND ($1::uuid IS NULL OR c.org_id = $1) ORDER BY 1, 2, 3`,
       [o],
@@ -177,7 +178,8 @@ export async function metricsText(db: Db, orgId: string | null): Promise<string>
   );
   const outbox = await db.query(
     `SELECT og.slug AS team, o.status, count(*)::int AS n FROM alert_outbox o JOIN orgs og ON og.id = o.org_id
-      WHERE o.status IN ('pending', 'dead') GROUP BY og.slug, o.status`,
+      WHERE o.status IN ('pending', 'dead') AND ($1::uuid IS NULL OR og.id = $1) GROUP BY og.slug, o.status`,
+    [o],
   );
   for (const r of outbox.rows)
     out.push(line('vantageprobe_alert_outbox', { team: r.team, status: r.status }, r.n));

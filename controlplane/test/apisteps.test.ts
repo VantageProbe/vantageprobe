@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { apiHeadline, apiSteps } from '../src/pages.apisteps';
-import { METRIC_RULES } from '../src/alerts';
+import { METRIC_RULES } from '../src/alertrules';
 import { assertHas, assertLacks, assertText, select } from './dom';
 
 const steps = [

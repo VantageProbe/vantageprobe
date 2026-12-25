@@ -37,6 +37,11 @@ export function setScopeOrg(org: string, groups: string[] | null = null): void {
 }
 /** Runs fn with full access, for the few places that must look across teams (site administration, deleting a team). */
 export const asSystem = <T>(fn: () => Promise<T>): Promise<T> => scope.run({ org: null }, fn);
+/** Runs fn as one team, whatever scope it is called from: for work done for several requests at once, or after its request has ended. */
+export const asTeam = <T>(org: string, fn: () => Promise<T>): Promise<T> => {
+  if (!UUID.test(org)) throw new Error('invalid team id');
+  return scope.run({ org }, fn);
+};
 
 const TEAM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ENTER = (org: string, groups?: string[] | null) => {
@@ -141,6 +146,25 @@ export class ScopedPool extends Pool {
 }
 
 export type Db = ScopedPool;
+
+/** Runs fn in a transaction of its own: committed when it returns, rolled back when it throws. */
+export async function inTransaction<T>(
+  db: Pick<Db, 'connect'>,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await fn(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw e;
+  } finally {
+    client.release();
+  }
+}
 
 /**
  * `statementTimeoutMs` (DB_STATEMENT_TIMEOUT_MS, off by default) cancels any one statement that runs longer. Connections are probed with TCP

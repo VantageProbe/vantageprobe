@@ -7,6 +7,7 @@ import type { Input } from './views';
 import type { ApiKit } from './apicommon';
 import { isUuid } from './apicommon';
 import { param } from './input';
+import { ALERT_PLACE } from './systemagent';
 
 export function registerApiOperations(kit: ApiKit): void {
   const { api, db, cfg, org, notFound } = kit;
@@ -77,7 +78,7 @@ export function registerApiOperations(kit: ApiKit): void {
     const o = org(req);
     const [firing, events] = await Promise.all([
       db.query(
-        `SELECT r.id AS rule_id, c.id AS check_id, a.id AS agent_id, r.name AS rule, c.slug AS check, (CASE WHEN a.system THEN (CASE WHEN c.type = 'heartbeat' THEN 'heartbeat' ELSE 'several locations' END) ELSE a.name END) AS agent, r.severity, s.since, s.reading, s.acked_by, s.acked_at, s.ack_note, s.last_notified, s.escalated_at FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id JOIN checks c ON c.id = s.check_id
+        `SELECT r.id AS rule_id, c.id AS check_id, a.id AS agent_id, r.name AS rule, c.slug AS check, ${ALERT_PLACE} AS agent, r.severity, s.since, s.reading, s.acked_by, s.acked_at, s.ack_note, s.last_notified, s.escalated_at FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id JOIN checks c ON c.id = s.check_id
                   JOIN agents a ON a.id = s.agent_id WHERE s.state = 'firing' AND c.org_id = $1 ORDER BY s.since`,
         [o],
       ),

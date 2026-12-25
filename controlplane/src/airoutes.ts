@@ -5,7 +5,6 @@ import { html, layout, raw, type Input } from './views';
 import { settingsTabs } from './pages.kit';
 import { ask, checkSettings, getSettings, AiError, type AiSettings } from './ai';
 import { answer, pageContext, ASSISTANT_NAME, type Turn } from './assistant';
-import type { WfFetch } from './workflows';
 
 const sentToModel = [
   'the details of a failure when a workflow has a step that asks the model (the check, the error, the fields the question uses)',
@@ -14,7 +13,6 @@ const sentToModel = [
 
 export function registerAiRoutes(k: UiKit): void {
   const { ui, deps, db, page, U } = k;
-  const aiDeps = () => ({ db, cfg: deps.cfg, fetch: deps.fetch as unknown as WfFetch | undefined });
 
   const settingsPage = async (
     u: User,
@@ -79,7 +77,7 @@ export function registerAiRoutes(k: UiKit): void {
     let code = 200;
     try {
       await db.query('UPDATE ai_settings SET enabled = true WHERE org_id = $1', [U(req).orgId]);
-      const text = await ask(aiDeps(), U(req).orgId, 'Reply with the single word OK.');
+      const text = await ask(deps, U(req).orgId, 'Reply with the single word OK.');
       flash = { ok: `The model answered: ${text.slice(0, 120)}` };
     } catch (e) {
       if (!(e instanceof AiError)) throw e;
@@ -122,7 +120,7 @@ export function registerAiRoutes(k: UiKit): void {
       return reply.code(400).send({ error: 'Ask a question.' });
     try {
       return await answer(
-        aiDeps(),
+        deps,
         u.orgId,
         turns,
         await pageContext(db, u.orgId, (body as { page?: unknown }).page),

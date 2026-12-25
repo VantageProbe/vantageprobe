@@ -10,6 +10,8 @@ import {
 } from '../src/agentlist';
 import type { AgentListRow } from '../src/pages.agents';
 
+const NOW = Date.now();
+const seen = (secs: number) => new Date(NOW - secs * 1000);
 const agent = (name: string, over: Partial<AgentListRow> = {}): AgentListRow => ({
   id: name,
   name,
@@ -28,7 +30,8 @@ const agent = (name: string, over: Partial<AgentListRow> = {}): AgentListRow => 
   sysinfo: null,
   sysinfo_at: null,
   echo_port: 7070,
-  age: '5',
+  last_seen: seen(5),
+  health_at: null,
   online: true,
   echo_host: null,
   warnings: [],
@@ -40,12 +43,17 @@ const warn = [{ level: 'warn', text: 'old' }] as AgentListRow['warnings'];
 
 describe('the agents list', () => {
   const fleet = [
-    agent('b-online', { site: 'dallas', age: '10', version: '1.10.0' }),
-    agent('a-offline', { online: false, age: '900', site: 'berlin', version: '1.2.0' }),
-    agent('c-warned', { warnings: warn, age: '30', site: 'dallas', version: '1.9.0' }),
-    agent('d-disabled', { enabled: false, online: false, age: '9000', version: '1.2.0' }),
-    agent('e-never', { online: false, age: null, site: '', version: null }),
-    agent('f-unplaced', { location_label: null, echo_port: null, age: '20', site: 'oslo' }),
+    agent('b-online', { site: 'dallas', last_seen: seen(10), version: '1.10.0' }),
+    agent('a-offline', { online: false, last_seen: seen(900), site: 'berlin', version: '1.2.0' }),
+    agent('c-warned', { warnings: warn, last_seen: seen(30), site: 'dallas', version: '1.9.0' }),
+    agent('d-disabled', { enabled: false, online: false, last_seen: seen(9000), version: '1.2.0' }),
+    agent('e-never', { online: false, last_seen: null, site: '', version: null }),
+    agent('f-unplaced', {
+      location_label: null,
+      echo_port: null,
+      last_seen: seen(20),
+      site: 'oslo',
+    }),
   ];
 
   describe('narrowing', () => {

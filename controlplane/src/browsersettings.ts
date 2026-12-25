@@ -453,7 +453,10 @@ export function filmstripMode(
     | 'always';
 }
 
-export async function teamBrowserSettings(db: Db, org: string): Promise<BrowserSettings> {
+export async function teamBrowserSettings(
+  db: Pick<Db, 'query'>,
+  org: string,
+): Promise<BrowserSettings> {
   const { rows } = await db.query<{ settings: Record<string, unknown> }>(
     'SELECT settings FROM browser_defaults WHERE org_id = $1',
     [org],

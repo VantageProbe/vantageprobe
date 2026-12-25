@@ -398,6 +398,66 @@ describe('real-user reports: the endpoint', () => {
   });
 });
 
+describe('real-user reports: one bad report does not stop the others', () => {
+  let ctx: TestCtx;
+  let org = '';
+  const send = (k: string, o: Record<string, unknown> = {}) =>
+    ctx.app.inject({
+      method: 'POST',
+      url: '/rum/v1',
+      headers: { origin: 'https://shop.example.com', 'content-type': 'text/plain' },
+      payload: JSON.stringify({ k, u: '/a', lcp: 1000, ...o }),
+    });
+  const site = async (key: string) =>
+    (
+      await ctx.db.query(
+        `INSERT INTO rum_sites (org_id, name, key, origins) VALUES ($1, $2, $2, ARRAY['shop.example.com']) RETURNING id`,
+        [org, key],
+      )
+    ).rows[0].id as string;
+  const count = async (table: 'rum_views' | 'rum_errors', id: string) =>
+    (
+      await ctx.db.query(
+        table === 'rum_views'
+          ? 'SELECT count(*)::int AS n FROM rum_views WHERE site_id = $1'
+          : 'SELECT count(*)::int AS n FROM rum_errors WHERE site_id = $1',
+        [id],
+      )
+    ).rows[0].n as number;
+  /** Waits for the writer (it runs every second) until there are `n` rows, at most five seconds. */
+  const reaches = async (table: 'rum_views' | 'rum_errors', id: string, n: number) => {
+    for (let i = 0; i < 25 && (await count(table, id)) < n; i++)
+      await new Promise((r) => setTimeout(r, 200));
+    return count(table, id);
+  };
+  before(async () => {
+    ctx = await makeApp({ rumRatePerMin: 400 });
+    org = (await ctx.db.query('SELECT id FROM orgs LIMIT 1')).rows[0].id;
+  });
+  after(async () => {
+    await ctx.close();
+  });
+
+  it('keeps an error message with a character the database cannot store, and the ones after it', async () => {
+    const id = await site('nul-0123456789');
+    await send('nul-0123456789', { ec: 1, e: ['Bad\u0000 character in a message'] });
+    await send('nul-0123456789', { ec: 1, e: ['An ordinary message'] });
+    assert.equal(await reaches('rum_errors', id, 2), 2);
+  });
+
+  it('goes on writing for every other site after one is deleted with reports still waiting', async () => {
+    const [gone, kept] = [await site('gone-0123456789'), await site('kept-0123456789')];
+    await send('gone-0123456789');
+    await send('kept-0123456789');
+    assert.equal(await reaches('rum_views', gone, 1), 1);
+    // deleted elsewhere (another replica, the API): this one still knows the key for up to a minute
+    await ctx.db.query('DELETE FROM rum_sites WHERE id = $1', [gone]);
+    await send('gone-0123456789');
+    await send('kept-0123456789');
+    assert.equal(await reaches('rum_views', kept, 2), 2);
+  });
+});
+
 describe('real-user reports: limits', () => {
   it('answers 429 to an address that sends too many, and stops a site at its own limit', async () => {
     const ctx = await makeApp({ rumRatePerMin: 5, rumSiteRatePerMin: 3 });

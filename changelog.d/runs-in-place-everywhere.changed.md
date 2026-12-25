@@ -1,0 +1,1 @@
+Picking a run now works the same on every check: it opens in place, the address names it, and back and forward go through the runs that were picked. The page of a browser check goes along with the latest run until you work with the one it shows.

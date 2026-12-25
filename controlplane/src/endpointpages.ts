@@ -16,17 +16,7 @@ import { windowFrom, WINDOW_PRESETS, type DeviceWindow } from './endpointwindow'
 import { pathBlock } from './pathview';
 import type { HopRow as PathHopRow } from './pathspec';
 import { createEnrollToken, fleet, type FleetRow } from './endpoints';
-import {
-  ago as agoSecs,
-  dot,
-  fmtMs,
-  html,
-  layout,
-  raw,
-  when,
-  type Input,
-  type Json,
-} from './views';
+import { dot, fmtMs, html, layout, raw, when, type Input, type Json, timeAgo } from './views';
 import type {
   AlertChannelRow,
   EndpointEnrollTokenRow,
@@ -36,7 +26,6 @@ import type {
   EndpointTestRow,
 } from './dbtypes';
 import { param } from './input';
-const ago = (ts: string | Date) => agoSecs((Date.now() - new Date(ts).getTime()) / 1000); // views.ago takes seconds
 
 const isUuid = (s: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
@@ -126,7 +115,7 @@ export function fleetPage(u: User, d: { rows: FleetRow[]; f: Input; summary: Fle
         <td>${r.net_type ?? '–'}${r.ssid ? html`<div class="mut">${r.ssid}</div>` : ''}${r.isp ? html`<div class="mut">${r.isp}</div>` : ''}</td><td>${r.net_type === 'wifi' ? bars(r.rssi) : html`<span class="mut">–</span>`}</td>
         <td class="n">${r.gateway_ms === null ? '–' : fmtLan(r.gateway_ms)}</td><td class="n">${r.dns_ms === null ? '–' : fmtLan(r.dns_ms)}</td>
         <td>${dot(STATUS_TONE[r.status])} ${r.status === 'degraded' ? html`<span title="${r.diagnosis ?? ''}">${DOMAIN[r.domain ?? ''] ?? 'problem'}</span><div class="mut" style="max-width:300px">${r.diagnosis ?? ''}</div>` : r.status}</td>
-        <td class="mut">${r.last_seen ? ago(r.last_seen) : 'never'}</td>${admin(u) ? html`<td class="r">${!r.enabled || r.status === 'offline' ? html`<form class="inline" method="post" action="/endpoints/${r.id}/delete" data-confirm-title="Delete this device?" data-confirm="Its history is deleted too. It enrolls again as a new device if the agent is still installed." data-confirm-ok="Delete device"><button class="sm dng" title="${r.enabled ? 'Offline devices can be removed from the list' : 'A disabled device can be removed for good'}">Delete</button></form>` : ''}</td>` : ''}</tr>`,
+        <td class="mut">${r.last_seen && r.status !== 'offline' ? 'now' : timeAgo(r.last_seen)}</td>${admin(u) ? html`<td class="r">${!r.enabled || r.status === 'offline' ? html`<form class="inline" method="post" action="/endpoints/${r.id}/delete" data-confirm-title="Delete this device?" data-confirm="Its history is deleted too. It enrolls again as a new device if the agent is still installed." data-confirm-ok="Delete device"><button class="sm dng" title="${r.enabled ? 'Offline devices can be removed from the list' : 'A disabled device can be removed for good'}">Delete</button></form>` : ''}</td>` : ''}</tr>`,
       )}</tbody></table>`
         : html`<div class="empty"><b>${d.rows.length ? 'No devices match' : 'No devices yet'}</b>${d.rows.length ? 'Try a different filter.' : html`Enroll a laptop to see Wi-Fi, local network and app experience. <a href="/endpoints/enroll">How to enroll</a>.`}</div>`
     }</div>`,
@@ -314,7 +303,7 @@ export function devicePage(
     '/endpoints',
     html`
     <div class="head"><div><div class="sp" style="gap:12px">${dot(STATUS_TONE[stat])}<h1>${e.hostname}</h1><span class="chip">${e.status}</span>${e.vpn ? html`<span class="chip">VPN</span>` : ''}${e.enabled ? '' : html`<span class="badge muted">Disabled</span>`}</div>
-      <div class="sub">${e.username ? `${e.username} · ` : ''}${e.os ?? ''} ${e.arch ?? ''} · agent ${e.version ?? '?'} · last seen ${e.last_seen ? ago(e.last_seen) : 'never'}</div></div>
+      <div class="sub">${e.username ? `${e.username} · ` : ''}${e.os ?? ''} ${e.arch ?? ''} · agent ${e.version ?? '?'} · last seen ${timeAgo(e.last_seen)}</div></div>
       <div class="right">${admin(u) ? html`<form class="inline" method="post" action="/endpoints/${e.id}/toggle"><button class="sm">${e.enabled ? 'Disable' : 'Enable'}</button></form> <form class="inline" method="post" action="/endpoints/${e.id}/delete" data-confirm-title="Remove this device?" data-confirm="Its history is removed too." data-confirm-ok="Remove device"><button class="sm dng">Remove</button></form>` : ''}</div></div>
     ${STYLE}${e.diagnosis ? html`<div class="banner ${e.status === 'degraded' ? 'bad' : 'ok'}">${dot(e.status === 'degraded' ? 'bad' : 'ok')}<b>${DOMAIN[e.domain ?? ''] ?? 'Problem'}:</b> ${e.diagnosis}</div>` : e.status === 'ok' ? html`<div class="banner ok">${dot('ok')}<b>Everything on this device and its network looks healthy</b></div>` : ''}
     <div class="card"><div class="facts"><div><span>Network</span>${e.net_type ?? '–'}${e.ssid ? ` · ${e.ssid}` : ''}</div><div><span>Internet provider</span>${e.isp ?? '–'}${e.asn ? ` (AS${e.asn})` : ''}</div><div><span>Public address</span>${e.public_ip ?? '–'}</div><div><span>Enrolled</span>${when(e.created_at)}</div>
@@ -347,7 +336,7 @@ export function devicePage(
     ${(d.paths ?? []).map(
       (
         p,
-      ) => html`<h2>The route to ${p.name} <span class="mut" style="font-weight:400;font-size:13px;margin-left:8px">traced ${ago(p.ts)}</span></h2>
+      ) => html`<h2>The route to ${p.name} <span class="mut" style="font-weight:400;font-size:13px;margin-left:8px">traced ${timeAgo(p.ts)}</span></h2>
       <div class="card">${pathBlock(
         p.hops,
         e.hostname,
@@ -476,7 +465,7 @@ export function testDetailPage(
     ${d.byDomain.length ? html`<h2>Why it failed (last 24 h)</h2><div class="card"><div class="dom">${d.byDomain.map((r) => html`<span class="chip warn">${DOMAIN[r.domain ?? ''] ?? 'The service or the internet path'}: ${r.n}</span>`)}</div><p class="mut" style="margin:8px 0 0">A failure is blamed on a device's own network when its Wi-Fi, gateway, DNS or load looked unhealthy around the time. Otherwise it points past the building.</p></div>` : ''}
     ${table('By network', d.byNet, (r) => String(r.k ?? 'unknown'))}${table('By internet provider', d.byIsp, (r) => String(r.k ?? 'unknown'))}${table('By operating system', d.byOs, (r) => String(r.k ?? 'unknown'))}
     ${routesCard(d.routes)}
-    ${d.failing.length ? html`<h2>Failing now</h2><div class="card flush"><table class="tbl"><thead><tr><th style="padding-left:18px">Device</th><th>Network</th><th>Error</th><th>Why</th><th>When</th></tr></thead><tbody>${d.failing.map((r) => html`<tr><td style="padding-left:18px"><a href="/endpoints/${r.endpoint_id}">${r.hostname}</a></td><td>${r.net_type ?? '–'}</td><td>${r.error ?? 'failed'}</td><td class="mut">${r.diagnosis ?? ''}</td><td class="mut">${ago(r.ts)}</td></tr>`)}</tbody></table></div>` : ''}`,
+    ${d.failing.length ? html`<h2>Failing now</h2><div class="card flush"><table class="tbl"><thead><tr><th style="padding-left:18px">Device</th><th>Network</th><th>Error</th><th>Why</th><th>When</th></tr></thead><tbody>${d.failing.map((r) => html`<tr><td style="padding-left:18px"><a href="/endpoints/${r.endpoint_id}">${r.hostname}</a></td><td>${r.net_type ?? '–'}</td><td>${r.error ?? 'failed'}</td><td class="mut">${r.diagnosis ?? ''}</td><td class="mut">${timeAgo(r.ts)}</td></tr>`)}</tbody></table></div>` : ''}`,
   );
 }
 

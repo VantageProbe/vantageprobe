@@ -38,6 +38,28 @@ const sentence = (s: string) => {
   return /[.!?…]$/.test(c) ? c : `${c}.`;
 };
 
+/**
+ * An error of the agent's network library, said the way a person would: "dial tcp 10.0.0.5:5432: connect: connection refused" could not connect
+ * to 10.0.0.5:5432, connection refused. The run keeps the exact words.
+ */
+const plainError = (s: string): string =>
+  s
+    // where it was going is said once: by the words in front of it, or by these
+    .replace(/: dial (?:tcp|udp)[46]? \S+?: (?:connect(?:ex)?: )?/, ': ')
+    .replace(
+      /^dial (?:tcp|udp)[46]? (\S+?): (?:connect(?:ex)?: )?(?!lookup )/,
+      'Could not connect to $1: ',
+    )
+    .replace(
+      /(^|: )(?:dial (?:tcp|udp)[46]?: )?lookup (\S+?)(?: on (\S+))?: (.*)$/,
+      (_m, before: string, name: string, server: string | undefined, why: string) => {
+        const asked = server ? `${why} (asked ${server})` : why;
+        return before ? `${before}${asked}` : `The name ${name} could not be looked up: ${asked}`;
+      },
+    )
+    .replace(/^dial (?:tcp|udp)[46]?: /, 'Could not connect: ')
+    .replace(/\bi\/o timeout\b|\bcontext deadline exceeded\b/g, 'no answer in time');
+
 /** A Playwright locator, said the way a person would: getByRole('button', { name: 'Pay' }) is the “Pay” button. */
 export function describeLocator(loc: string): string {
   const s = loc.trim().replace(/^(?:page|frame|locator)\./, '');
@@ -490,14 +512,18 @@ function requestPlain(error: string, data: Json): Plain {
   if (phase && PHASE_MEANING[phase]) meaning.push(PHASE_MEANING[phase]);
   else {
     const e = error.toLowerCase();
-    if (/no such host|nxdomain|could not be looked up|not resolve|unknown host/.test(e))
+    if (
+      /no such host|nxdomain|enotfound|eai_again|could not be looked up|not resolve|unknown host/.test(
+        e,
+      )
+    )
       meaning.push(PHASE_MEANING.dns);
     else if (/refused|port is closed/.test(e))
       meaning.push(
         'The host is reachable, but nothing is listening on that port, or a firewall turns the connection away.',
       );
     else if (/x509|certificate|tls/.test(e)) meaning.push(PHASE_MEANING.tls);
-    else if (/no route|unreachable/.test(e))
+    else if (/no route|unreach/.test(e))
       meaning.push(
         'There is no route to the host from this agent: a network or routing problem on the way.',
       );
@@ -514,7 +540,9 @@ function requestPlain(error: string, data: Json): Plain {
   }
   const to = firstLine(error).match(/^time(?:d)? ?out (?:after )?(\d+) ?ms\.?$/i);
   return {
-    headline: to ? `Nothing came back within ${secs(Number(to[1]))}.` : sentence(firstLine(error)),
+    headline: to
+      ? `Nothing came back within ${secs(Number(to[1]))}.`
+      : sentence(plainError(firstLine(error))),
     meaning,
   };
 }
@@ -620,7 +648,7 @@ export async function failureStory(
   const [places, streakRow, good] = await Promise.all([
     run.check_id
       ? db.query<{ name: string; status: string }>(
-          `SELECT a.name, r.status FROM run_latest r JOIN agents a ON a.id = r.agent_uuid
+          `SELECT a.name, r.status FROM run_latest r JOIN agents a ON a.id = r.agent_uuid AND NOT a.system
             WHERE r.check_id = $1 AND NOT r.maintenance AND r.ts > now() - interval '1 hour' ORDER BY a.name`,
           [run.check_id],
         )

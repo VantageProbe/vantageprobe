@@ -11,6 +11,7 @@ import {
   type Source,
 } from './explore';
 import { mapAgents, type MapAgent } from './mappage';
+import { ALERT_PLACE } from './systemagent';
 
 /**
  * A board is a list of widgets. Each widget says what to show (a number, a chart, a list, alerts,
@@ -506,7 +507,7 @@ export async function widgetData(
   if (w.type === 'alerts') {
     const firing = await q(
       db,
-      `SELECT r.name AS rule, c.name AS check, (CASE WHEN a.system THEN 'several locations' ELSE a.name END) AS agent, s.since, s.acked_at IS NOT NULL AS acked
+      `SELECT r.name AS rule, c.name AS check, ${ALERT_PLACE} AS agent, s.since, s.acked_at IS NOT NULL AS acked
       FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id JOIN checks c ON c.id = s.check_id JOIN agents a ON a.id = s.agent_id WHERE s.state = 'firing' AND c.org_id = $1 ORDER BY s.since LIMIT 8`,
       [orgId],
     );

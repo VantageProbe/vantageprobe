@@ -5,7 +5,8 @@ import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import type { Config } from './config';
 import { Readable } from 'node:stream';
-import { S3, mapLimit, type S3Response } from './s3';
+import { mapLimit } from './coalesce';
+import { S3, type S3Response } from './s3';
 
 /**
  * Where evidence (videos, traces, screenshots, HTML reports) lives. Either a folder per run in

@@ -1,7 +1,17 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, VIEWER, addCheckVia, enc, form, makeApp, runCheck, type TestCtx } from './helpers';
-import { sloStatus, createSlo, SloError, type Slo } from '../src/slo';
+import {
+  ADMIN,
+  VIEWER,
+  addCheckVia,
+  done,
+  enc,
+  form,
+  makeApp,
+  runCheck,
+  type TestCtx,
+} from './helpers';
+import { sloStatus, sloTick, createSlo, SloError, type Slo } from '../src/slo';
 import { sha256 } from '../src/auth';
 
 describe('SLOs, error budgets and burn-rate alerts', () => {
@@ -10,6 +20,11 @@ describe('SLOs, error budgets and burn-rate alerts', () => {
   let api: Record<string, string>;
   let checkId: string;
   let orgId: string;
+  const hook = async (url: string, init: { body: string }) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+  const tick = () => done(sloTick({ db: ctx.db, cfg: ctx.cfg, fetch: hook }));
   const post = (
     url: string,
     payload: Record<string, string>,
@@ -38,10 +53,7 @@ describe('SLOs, error budgets and burn-rate alerts', () => {
     ).rows[0];
   before(async () => {
     calls = [];
-    ctx = await makeApp({}, async (url, init) => {
-      calls.push({ url, body: JSON.parse(init.body) });
-      return { ok: true, status: 200 };
-    });
+    ctx = await makeApp({}, hook);
     await ctx.db.query(
       `INSERT INTO api_tokens (org_id, name, token_hash, role, created_by) VALUES ((SELECT id FROM orgs WHERE slug = 'main'), 'slo', $1, 'admin', 'test')`,
       [sha256('cs_slo')],
@@ -145,13 +157,18 @@ describe('SLOs, error budgets and burn-rate alerts', () => {
 
   it('alerts on a fast burn once, and resolves when it passes', async () => {
     calls.length = 0;
-    for (let i = 0; i < 3; i++) await runCheck(ctx, 'site', { status: 'failed', error: 'down' });
+    const changes: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      await runCheck(ctx, 'site', { status: 'failed', error: 'down' });
+      changes.push(await tick());
+    }
+    assert.deepEqual(changes, [0, 0, 1, 0], 'three runs are enough to judge by; then it is known');
     const fired = calls.filter((c) => c.url.includes('slo'));
     assert.equal(fired.length, 1, 'one alert, not one per run');
     assert.equal(fired[0].body.state, 'firing');
     assert.match(
       fired[0].body.message,
-      /SLO Site 99\.9: error budget burning .*x over the last hour/,
+      /^\[FIRING\] SLO Site 99\.9: over the last hour the error budget burned \d+ times as fast as it may\. 0% of the 30-day budget is left \(objective 99\.9%\)\./,
     );
     assert.equal((await ctx.db.query(`SELECT level FROM slo_state`)).rows[0].level, 'fast');
     assert.match(
@@ -165,10 +182,11 @@ describe('SLOs, error budgets and burn-rate alerts', () => {
     assert.equal(api1.state, 'breached');
     await ctx.db.query(`UPDATE runs SET ts = now() - interval '3 days' WHERE status = 'failed'`); // the burn is over
     await runCheck(ctx, 'site', { status: 'passed' });
+    assert.equal(await tick(), 1);
     const ok = calls.filter((c) => c.url.includes('slo'));
     assert.equal(ok.length, 2);
     assert.equal(ok[1].body.state, 'ok');
-    assert.match(ok[1].body.message, /RESOLVED/);
+    assert.match(ok[1].body.message, /^\[RESOLVED\] SLO Site 99\.9: .* It lasted \d+ s\./);
     assert.equal((await ctx.db.query(`SELECT level FROM slo_state`)).rows[0].level, 'ok');
     assert.ok(
       (

@@ -1,13 +1,13 @@
-import { outboundFetch } from './destinations';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { asSystem } from './db';
-import type { Db } from './db';
+import type { Sender } from './alertoutbox';
+import { cut } from './bulk';
+import { asSystem, inTransaction, type Db } from './db';
 import type { Deps } from './ingest';
-import { evaluateAlerts, type FetchLike } from './alerts';
-import { activeWindow } from './maintenance';
+import { ACTIVE_NOW } from './maintenance';
+import { evaluate, type Judged } from './pendingeval';
 import { RateLimiter, limited } from './ratelimit';
-import { evaluateSlos } from './slo';
+import { systemAgent } from './systemagent';
 
 /**
  * Heartbeat checks turn the usual direction around: your job calls VantageProbe. The check has a secret
@@ -23,148 +23,135 @@ export const PING_PREFIX = 'hb_';
 export const newPingToken = () => PING_PREFIX + randomBytes(18).toString('base64url');
 const GRACE_DEFAULT = 60;
 
-/** The hidden agent that owns a team's heartbeat results. */
-export async function systemAgent(db: Db, orgId: string): Promise<{ id: string; name: string }> {
-  const have = (await db.query('SELECT id, name FROM agents WHERE org_id = $1 AND system', [orgId]))
-    .rows[0];
-  if (have) return have;
-  const slug =
-    (await db.query('SELECT slug FROM orgs WHERE id = $1', [orgId])).rows[0]?.slug ??
-    orgId.slice(0, 8);
-  const name = `heartbeat@${slug}`;
-  const r = await db.query(
-    `INSERT INTO agents (name, site, token_hash, enabled, system, org_id) VALUES ($1, '', $2, false, true, $3) ON CONFLICT (name) DO UPDATE SET system = true RETURNING id, name`,
-    [name, createHash('sha256').update(randomBytes(32)).digest('hex'), orgId],
-  );
-  return r.rows[0];
+/** A result that no agent reports: the server found it out by itself. */
+export interface Note {
+  check: string;
+  org: string;
+  status: 'passed' | 'failed';
+  error: string | null;
+  durationMs: number | null;
 }
+type Stored = Judged & { org: string };
 
-export interface Hb {
-  id: string;
-  org_id: string;
-  slug: string;
-  name: string;
-  enabled: boolean;
-  interval_seconds: number;
-  config: { grace_seconds?: number };
-  hb_started_at: Date | null;
-}
-
-export async function record(
-  deps: Deps,
-  c: Hb,
-  status: 'passed' | 'failed',
-  error: string | null,
-  durationMs: number | null,
-  suite = 'heartbeat',
-): Promise<string> {
-  const { db } = deps;
-  const sys = await systemAgent(db, c.org_id);
-  const uid = `hb-${randomBytes(9).toString('base64url')}`;
-  const inMaintenance = !!(await activeWindow(db, c.id, sys.id));
-  await db.query(
-    `INSERT INTO runs (uid, run_id, ts, check_id, agent_uuid, agent_id, agent_site, test_id, test_name, suite, target, project, status, raw_status, error, duration_ms, maintenance, extra)
-     VALUES ($1,$1,now(),$2,$3,'heartbeat','',$4,$5,$11,'','heartbeat',$6,$6,$7,$8,$9,$10)`,
+/** Stores such results as runs of the hidden agent of each team. */
+async function store(client: Pick<Db, 'query'>, notes: Note[], suite: string): Promise<Stored[]> {
+  for (const org of new Set(notes.map((n) => n.org))) await systemAgent(client, org); // there from now on, if it was not
+  const { rows } = await client.query<Stored>(
+    `INSERT INTO runs (uid, run_id, ts, org_id, check_id, agent_uuid, agent_id, agent_site, test_id, test_name, suite, target, project, status, raw_status, error, duration_ms, maintenance, extra)
+     SELECT n.uid, n.uid, now(), c.org_id, c.id, a.id, 'heartbeat', '', c.slug, c.name, $6, '', 'heartbeat', n.status, n.status, n.error, n.ms,
+            EXISTS (SELECT 1 FROM maintenance_windows w WHERE w.org_id = c.org_id AND (w.check_id IS NULL OR w.check_id = c.id) AND (w.agent_id IS NULL OR w.agent_id = a.id) AND ${ACTIVE_NOW}),
+            '{"data": {"heartbeat": true}}'
+       FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::int[]) AS n(uid, check_id, status, error, ms)
+       JOIN checks c ON c.id = n.check_id JOIN agents a ON a.org_id = c.org_id AND a.system
+     RETURNING uid, org_id AS org, check_id AS "checkId", agent_uuid AS "agentId",
+               jsonb_build_object('status', status, 'duration_ms', duration_ms, 'dest_loss_pct', NULL, 'error', error, 'suite', suite, 'data', NULL) AS latest`,
     [
-      uid,
-      c.id,
-      sys.id,
-      c.slug,
-      c.name,
-      status,
-      error?.slice(0, 1000) ?? null,
-      durationMs,
-      inMaintenance,
-      JSON.stringify({ data: { heartbeat: true } }),
+      notes.map(() => `hb-${randomBytes(9).toString('base64url')}`),
+      notes.map((n) => n.check),
+      notes.map((n) => n.status),
+      notes.map((n) => n.error && cut(n.error, 1000)),
+      notes.map((n) => n.durationMs && Math.round(n.durationMs)),
       suite,
     ],
   );
-  try {
-    await evaluateAlerts(
-      db,
-      deps.cfg,
-      { checkId: c.id, checkSlug: c.slug, agentId: sys.id, agentName: 'heartbeat', runUid: uid },
-      deps.fetch,
-      deps.mail,
-    );
-  } catch (e) {
-    console.error('alert evaluation failed:', (e as Error).message);
-  }
-  try {
-    await evaluateSlos(db, deps.cfg, c.id, (deps.fetch ?? outboundFetch) as FetchLike, deps.mail);
-  } catch (e) {
-    console.error('slo evaluation failed:', (e as Error).message);
-  }
-  return uid;
+  return rows;
 }
+
+/** Has the alert rules look at them. That they could not is no reason to fail the call or the sweep that made them. */
+async function look(s: Sender, runs: Stored[]): Promise<void> {
+  await Promise.all(
+    [...new Set(runs.map((r) => r.org))].map((org) =>
+      evaluate(
+        s,
+        org,
+        runs.filter((r) => r.org === org),
+      ).catch((e) => console.error('alert rules not looked at:', (e as Error).message)),
+    ),
+  );
+}
+
+/** Stores results that no agent reports, and has the alert rules look at them. */
+export async function record(s: Sender, notes: Note[], suite: string): Promise<void> {
+  await look(s, await store(s.db, notes, suite));
+}
+
+const SUITE = 'heartbeat';
 
 export type PingKind = 'ok' | 'start' | 'fail';
 
 /** One call to a ping URL. Returns what to answer. */
 export async function ping(
-  deps: Deps,
+  s: Sender,
   token: string,
   kind: PingKind,
   message: string,
 ): Promise<{ code: number; body: Record<string, unknown> }> {
-  const { db } = deps;
   const c = (
-    await db.query<Hb>(
-      `SELECT id, org_id, slug, name, enabled, interval_seconds, config, hb_started_at FROM checks WHERE ping_token = $1 AND type = 'heartbeat'`,
+    await s.db.query<{ id: string; org_id: string; enabled: boolean; took: number | null }>(
+      `SELECT id, org_id, enabled, CASE WHEN hb_started_at > now() - interval '1 day' THEN (extract(epoch FROM now() - hb_started_at) * 1000)::int END AS took
+         FROM checks WHERE ping_token = $1 AND type = 'heartbeat'`,
       [token],
     )
   ).rows[0];
   if (!c) return { code: 404, body: { error: 'unknown ping address' } };
   if (!c.enabled) return { code: 200, body: { ok: true, ignored: 'this check is paused' } };
   if (kind === 'start') {
-    await db.query('UPDATE checks SET hb_started_at = now() WHERE id = $1', [c.id]);
+    await s.db.query('UPDATE checks SET hb_started_at = now() WHERE id = $1', [c.id]);
     return { code: 200, body: { ok: true, started: true } };
   }
-  const took =
-    c.hb_started_at && Date.now() - new Date(c.hb_started_at).getTime() < 86400_000
-      ? Date.now() - new Date(c.hb_started_at).getTime()
-      : null;
-  await db.query('UPDATE checks SET hb_last_ping = now(), hb_started_at = NULL WHERE id = $1', [
-    c.id,
-  ]);
-  const uid = await record(
-    deps,
-    c,
-    kind === 'fail' ? 'failed' : 'passed',
-    kind === 'fail' ? message.trim() || 'The job reported a failure' : null,
-    took,
-  );
-  return { code: 200, body: { ok: true, run: uid } };
-}
-
-/** Records one failed run for each heartbeat whose expected call is overdue (at most one per interval). Returns how many. */
-export async function missTick(deps: Deps): Promise<number> {
-  const { db } = deps;
-  const due = (
-    await db.query<Hb & { last: Date }>(
-      `SELECT id, org_id, slug, name, enabled, interval_seconds, config, hb_started_at, COALESCE(hb_last_ping, created_at) AS last
-     FROM checks WHERE type = 'heartbeat' AND enabled
-       AND now() > COALESCE(hb_last_ping, created_at) + make_interval(secs => interval_seconds + COALESCE((config->>'grace_seconds')::int, $1))
-       AND (hb_last_miss IS NULL OR hb_last_miss < now() - make_interval(secs => interval_seconds))`,
-      [GRACE_DEFAULT],
-    )
-  ).rows;
-  for (const c of due) {
-    const claimed = await db.query(
-      'UPDATE checks SET hb_last_miss = now() WHERE id = $1 AND (hb_last_miss IS NULL OR hb_last_miss < now() - make_interval(secs => interval_seconds)) RETURNING id',
+  const note: Note = {
+    check: c.id,
+    org: c.org_id,
+    status: kind === 'fail' ? 'failed' : 'passed',
+    error: kind === 'fail' ? message.trim() || 'The job reported a failure' : null,
+    durationMs: c.took,
+  };
+  const runs = await inTransaction(s.db, async (client) => {
+    await client.query(
+      'UPDATE checks SET hb_last_ping = now(), hb_started_at = NULL WHERE id = $1',
       [c.id],
     );
-    if (!claimed.rowCount) continue; // another replica got there first
-    const ago = Math.round((Date.now() - new Date(c.last).getTime()) / 1000);
-    await record(
-      deps,
-      c,
-      'failed',
-      `No ping received for ${ago < 120 ? `${ago} seconds` : ago < 7200 ? `${Math.round(ago / 60)} minutes` : `${Math.round(ago / 3600)} hours`} (expected every ${c.interval_seconds < 120 ? `${c.interval_seconds} seconds` : `${Math.round(c.interval_seconds / 60)} minutes`}, plus a grace period)`,
-      null,
+    return store(client, [note], SUITE);
+  });
+  await look(s, runs);
+  return { code: 200, body: { ok: true, run: runs[0]?.uid } };
+}
+
+const every = (seconds: number): string =>
+  seconds < 120 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`;
+const ago = (seconds: number): string =>
+  seconds < 7200 ? every(seconds) : `${Math.round(seconds / 3600)} hours`;
+
+/** Records one failed run for each heartbeat whose expected call is overdue (at most one per interval). Returns how many. */
+export async function missTick(s: Sender): Promise<number> {
+  const runs = await inTransaction(s.db, async (client) => {
+    // whoever sets the time of the miss records it, so two servers never both do
+    const { rows } = await client.query<{
+      check: string;
+      org: string;
+      interval: number;
+      quiet: number;
+    }>(
+      `UPDATE checks SET hb_last_miss = now() WHERE id IN (
+         SELECT id FROM checks WHERE type = 'heartbeat' AND enabled
+            AND now() > COALESCE(hb_last_ping, created_at) + make_interval(secs => interval_seconds + COALESCE((config->>'grace_seconds')::int, $1))
+            AND (hb_last_miss IS NULL OR hb_last_miss < now() - make_interval(secs => interval_seconds))
+          ORDER BY id FOR NO KEY UPDATE SKIP LOCKED)
+       RETURNING id AS "check", org_id AS org, interval_seconds AS "interval", extract(epoch FROM now() - COALESCE(hb_last_ping, created_at))::int AS quiet`,
+      [GRACE_DEFAULT],
     );
-  }
-  return due.length;
+    const missed = rows.map(
+      (c): Note => ({
+        ...c,
+        status: 'failed',
+        error: `No ping received for ${ago(c.quiet)} (expected every ${every(c.interval)}, plus a grace period)`,
+        durationMs: null,
+      }),
+    );
+    return missed.length ? store(client, missed, SUITE) : [];
+  });
+  await look(s, runs);
+  return runs.length;
 }
 
 /** The public ping routes: GET, POST or HEAD /ping/<token>, /ping/<token>/start and /ping/<token>/fail. */

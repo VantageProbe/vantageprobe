@@ -21,6 +21,35 @@
     "console": { "type": ["object", "null"] },
     "requests": { "type": ["array", "null"] },
     "data": { "type": ["object", "null"] },
-    "has_artifacts": { "type": "boolean" }
+    "has_artifacts": { "type": "boolean" },
+    "path_pending": {
+      "description": "The network path of the run is still being measured and follows as an addition.",
+      "type": "boolean"
+    }
+  },
+  "definitions": {
+    "addition": {
+      "title": "Addition to a result",
+      "description": "What an agent sends, in the same list as the results, when a run it reported with path_pending has got its network path: the data that was missing. It changes nothing else about the run. The agent's Addition struct (agent/main.go) follows this.",
+      "type": "object",
+      "required": ["job_id", "adds"],
+      "additionalProperties": true,
+      "properties": {
+        "job_id": { "type": "integer" },
+        "adds": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "path_target": { "type": "string" },
+            "path_measured_at": { "type": "string" },
+            "path_note": { "type": "string" },
+            "path_jitter_ms": { "type": "number" },
+            "hops": { "type": "array" },
+            "multipath": { "type": "object" },
+            "proxy": { "type": "object" }
+          }
+        }
+      }
+    }
   }
 }

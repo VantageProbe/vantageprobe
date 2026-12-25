@@ -76,6 +76,17 @@ export function buildApp(deps: Deps, logger: boolean | object = false): FastifyI
     rewriteUrl: (req) => rewriteUrl(req, fromProxy(req.socket?.remoteAddress)),
   });
   runtime.otlp = deps.otlp;
+  // A server that stops lets go of everyone connected to it, so they go to another one: an answer given from now on closes its connection,
+  // and one that falls idle is closed. What has no end of its own (an open page, an agent's channel or its wait for work) is ended by its owner.
+  let closing = false;
+  app.addHook('preClose', async () => {
+    closing = true;
+    const idle = setInterval(() => app.server.closeIdleConnections(), 250);
+    app.server.once('close', () => clearInterval(idle));
+  });
+  app.addHook('onSend', async (_req, reply) => {
+    if (closing) reply.header('connection', 'close');
+  });
   app.addHook('onClose', async () => {
     stopDomains();
   });

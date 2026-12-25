@@ -2,10 +2,13 @@
  *   - lanes for the steps (with each step's usual time), the pages, the page pictures taken after each step, and an overview of every request;
  *   - the request table below, on the same axis, with step marker lines;
  *   - drag in the overview to zoom everything at once; click a step to zoom to it and show only its requests;
- *   - older, newer and latest buttons walk through the agent's runs, and a click on the chart above (data-chart) opens that run,
- *     all without leaving the page.
+ *   - older, newer and latest buttons walk through the agent's runs.
  *
- * <div class="txview" data-check="<uuid>" data-uid="job-12" data-agent="local" data-chart="<id of the chart wrapper>"></div>
+ * <div class="txview" data-check="<uuid>" data-uid="job-12" data-prev="job-11" data-next="" data-agent="local"></div>
+ *
+ * It shows the run its element names, and so does everything below it: the video, the pictures, the path. Another run is picked for the page as a
+ * whole (runpick.js), and the view follows. A page that was opened without a run goes along with the latest one, until the person works with the view:
+ * then it stays with the run they look at.
  */
 (function () {
   'use strict';
@@ -19,7 +22,7 @@
     fmtBytes = PW.fmtBytes,
     niceStep = PW.niceStep,
     fmtTick = PW.fmtTick;
-  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var LOOKING = 120000; // the pointer moved over the view this recently: somebody is reading it
   var TYPE_COLOR = {
     document: 'var(--s1)',
     script: 'var(--s4)',
@@ -41,33 +44,6 @@
     if (text !== undefined) e.textContent = text;
     return e;
   }
-  function pad(n) {
-    return n < 10 ? '0' + n : '' + n;
-  }
-  function when(ms) {
-    var d = new Date(ms);
-    return (
-      MONTHS[d.getMonth()] +
-      ' ' +
-      d.getDate() +
-      ', ' +
-      pad(d.getHours()) +
-      ':' +
-      pad(d.getMinutes()) +
-      ':' +
-      pad(d.getSeconds())
-    );
-  }
-  function ago(ms) {
-    var s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-    return s < 90
-      ? s + ' s ago'
-      : s < 5400
-        ? Math.round(s / 60) + ' min ago'
-        : s < 172800
-          ? (s / 3600).toFixed(1).replace(/\.0$/, '') + ' h ago'
-          : Math.round(s / 86400) + ' d ago';
-  }
   function hostPath(u) {
     try {
       var x = new URL(u);
@@ -80,13 +56,44 @@
     return ((v - d[0]) / (d[1] - d[0])) * 100;
   };
 
+  /* The sections below the view open and close. Which ones are open is remembered, per kind of section, so a run opens the way the last one was
+     left. */
+  var SEC = 'vantageprobe-txsec';
+  function kept() {
+    try {
+      return JSON.parse(localStorage.getItem(SEC)) || {};
+    } catch (e) {
+      return {};
+    }
+  }
+  function openSections() {
+    var was = kept();
+    document.querySelectorAll('details.txsec').forEach(function (d) {
+      var id = d.getAttribute('data-sec');
+      if (was[id] !== undefined) d.open = was[id];
+      d.__open = d.open;
+    });
+  }
+  document.addEventListener(
+    'toggle',
+    function (e) {
+      var d = e.target;
+      if (!d.matches || !d.matches('details.txsec') || d.open === d.__open) return; // opened by the page, not by the person
+      d.__open = d.open;
+      var now = kept();
+      now[d.getAttribute('data-sec')] = d.open;
+      try {
+        localStorage.setItem(SEC, JSON.stringify(now));
+      } catch (x) {}
+    },
+    true,
+  );
+
   function init(root) {
-    var check = root.getAttribute('data-check'),
-      agent = root.getAttribute('data-agent') || '';
-    var chartWrap = root.getAttribute('data-chart')
-      ? document.getElementById(root.getAttribute('data-chart'))
-      : null;
+    var check = root.getAttribute('data-check');
     var data = null,
+      wanted, // the run it shows or is fetching; null while it looks for the one nearest to a moment
+      loading = false,
       seq = 0,
       wf = null,
       lanes = {},
@@ -107,9 +114,16 @@
       { type: 'button', class: 'btn sm', title: 'The run after this one from the same agent' },
       'Newer ▶',
     );
-    var latest = h('button', { type: 'button', class: 'btn sm' }, 'Latest');
-    var open = h('a', { class: 'btn sm', href: '#' }, 'Open the run page');
-    [older, newer, latest, open].forEach(function (b) {
+    var latest = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn sm',
+        title: 'The latest run from the same agent, and the next ones as they come',
+      },
+      'Latest',
+    );
+    [older, newer, latest].forEach(function (b) {
       nav.appendChild(b);
     });
     head.appendChild(who);
@@ -124,7 +138,7 @@
     root.appendChild(stats);
     root.appendChild(host);
     root.appendChild(empty);
-    if (root.getAttribute('data-extras') !== 'off') root.appendChild(extras);
+    root.appendChild(extras);
     wf = new PW.Waterfall(host);
     tip = h('div', { class: 'iwf-tip txtip' });
     tip.hidden = true;
@@ -578,31 +592,31 @@
       data = d;
       hideTip();
       if (!d.run) {
+        wanted = '';
         who.textContent = 'No runs yet';
         empty.hidden = false;
         empty.textContent = 'This check has not reported a run yet.';
         host.hidden = true;
         stats.textContent = '';
         err.hidden = true;
-        [older, newer, latest].forEach(function (b) {
-          b.disabled = true;
-        });
+        extras.textContent = '';
         return;
       }
       empty.hidden = true;
       host.hidden = false;
-      agent = d.run.agent;
-      var t = Date.parse(d.run.ts);
       who.textContent = '';
       who.appendChild(h('span', { class: 'dot ' + (d.run.status === 'passed' ? 'ok' : 'bad') }));
       who.appendChild(h('b', null, d.run.status === 'passed' ? 'Passed' : 'Failed'));
-      who.appendChild(
-        h(
-          'span',
-          null,
-          ' · ' + when(t) + ' (' + ago(t) + ') · ' + d.run.agent + ' · ' + fmtMs(d.run.duration_ms),
-        ),
+      var line = h('span', null, ' · ');
+      line.append(
+        h('time', { datetime: d.run.ts }),
+        ' (',
+        // (it goes on counting, which is not read out each time)
+        h('time', { datetime: d.run.ts, 'data-rel': 'ago', 'aria-live': 'off' }),
+        ') · ' + d.run.agent + ' · ' + fmtMs(d.run.duration_ms),
       );
+      who.appendChild(line);
+      window.VantageProbeTimes.local(who);
       if (d.run.manual)
         who.appendChild(
           h(
@@ -614,10 +628,6 @@
             'on-demand test',
           ),
         );
-      older.disabled = !d.prev;
-      newer.disabled = !d.next;
-      latest.disabled = d.latest;
-      open.setAttribute('href', '/runs/' + d.run.uid);
       err.hidden = !d.run.error;
       err.textContent = d.run.error || '';
       // the same rule the waterfall uses for its "Errors only" filter, so the number on the chip and the rows that filter shows agree
@@ -688,7 +698,7 @@
           counts.failed + ' failed to load',
           'bad',
           function () {
-            var at = extras.querySelector('#tx-failed');
+            var at = extras.querySelector('[data-sec="failed"]');
             if (at) {
               at.open = true; // it is a section that may have been closed
               at.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -712,8 +722,6 @@
       sizeLanes();
       drawLanes();
       sizeLanes();
-      var c = chartWrap && chartWrap.querySelector('.ichart');
-      if (c && c.__chart) c.__chart.select(t);
     }
     /* A table that can be narrowed, ordered and paged: a box that filters on any column, headings that order, and the rows a screenful at a time.
      * cols: [{ k, label, num, mono, text(row) -> shown, value(row) -> compared, tone(row) -> 'ok'|'warn'|'bad' }] */
@@ -853,37 +861,16 @@
       return wrap;
     }
 
-    /* A section that opens and closes. Whether it is open is remembered, per kind of section, so a run opens the way the last one was left. */
-    var SEC = 'vantageprobe-txsec';
-    function secState(id, dflt) {
-      try {
-        var m = JSON.parse(localStorage.getItem(SEC) || '{}');
-        return m[id] === undefined ? dflt : !!m[id];
-      } catch (e) {
-        return dflt;
-      }
-    }
-    function section(id, title, count, content, dflt) {
-      var d = h('details', { class: 'txsec', id: 'tx-' + id });
-      d.open = secState(id, dflt !== false);
-      var sm = h('summary');
+    // a section of the view, closed until the person opens it
+    function section(id, title, count, content) {
+      var d = h('details', { class: 'txsec', 'data-sec': id }),
+        sm = h('summary');
       sm.appendChild(h('span', { class: 'txsec-title' }, title));
-      if (count !== null && count !== undefined)
-        sm.appendChild(h('span', { class: 'txsec-n' }, Number(count).toLocaleString('en-US')));
+      sm.appendChild(h('span', { class: 'txsec-n' }, Number(count).toLocaleString('en-US')));
       d.appendChild(sm);
       d.appendChild(content);
-      d.addEventListener('toggle', function () {
-        try {
-          var m = JSON.parse(localStorage.getItem(SEC) || '{}');
-          m[id] = d.open;
-          localStorage.setItem(SEC, JSON.stringify(m));
-        } catch (e) {}
-      });
       return d;
     }
-    var vitalTone = function (v, good, bad) {
-      return v === null || v === undefined ? '' : v <= good ? 'ok' : v <= bad ? 'warn' : 'bad';
-    };
     var hostOf = function (u) {
       try {
         return new URL(u).host;
@@ -892,7 +879,7 @@
       }
     };
 
-    // page performance and the errors the browser saw, for the run that is open
+    // the errors the browser saw during the run
     function drawExtras(d) {
       extras.textContent = '';
       var e = d.errors || {},
@@ -950,15 +937,8 @@
             ),
           );
         extras.appendChild(
-          section(
-            'failed',
-            'Requests that failed to load',
-            counts.failed || failedList.length,
-            cf,
-            false,
-          ),
+          section('failed', 'Requests that failed to load', counts.failed || failedList.length, cf),
         );
-        extras.lastChild.id = 'tx-failed';
       }
       if (httpList.length) {
         var ch = h('div', { class: 'card' });
@@ -984,13 +964,7 @@
             ),
           );
         extras.appendChild(
-          section(
-            'http',
-            'Requests answered with an error',
-            counts.http || httpList.length,
-            ch,
-            false,
-          ),
+          section('http', 'Requests answered with an error', counts.http || httpList.length, ch),
         );
       }
       if (e.console && e.console.length) {
@@ -1005,111 +979,18 @@
           ),
         );
         extras.appendChild(
-          section('console', 'Errors in the browser console', e.console.length, c2, false),
+          section('console', 'Errors in the browser console', e.console.length, c2),
         );
       }
+      openSections();
     }
-    /* The video, trace and screenshots of the run below the view belong to the run being looked at: when another is opened they are swapped, and
-       the address says which, so the link can be shared and the page reloaded. The sections that were folded stay folded. */
-    function wireSections(box) {
-      box.querySelectorAll('details.txsec[data-sec]').forEach(function (d) {
-        var id = d.getAttribute('data-sec');
-        var saved = secState(id, null);
-        if (saved !== null) d.open = saved;
-        d.addEventListener('toggle', function () {
-          try {
-            var m = JSON.parse(localStorage.getItem(SEC) || '{}');
-            m[id] = d.open;
-            localStorage.setItem(SEC, JSON.stringify(m));
-          } catch (e) {}
-        });
-      });
-    }
-    // The path (the route, and the path to a proxy) belongs to the run like its steps do: when another run is opened, here or from the Network
-    // chart, the path below is swapped for that run's, as it is on every other kind of check.
-    var netFor = '';
-    function followNetwork(uid) {
-      var cur = document.querySelector('[data-runpart="network"]');
-      if (!cur || netFor === uid) return;
-      if (!netFor && cur.getAttribute('data-run') === uid) {
-        netFor = uid;
-        return;
-      }
-      netFor = uid;
-      var url =
-        '/checks/' +
-        check +
-        '?run=' +
-        encodeURIComponent(uid) +
-        (agent ? '&agent=' + encodeURIComponent(agent) : '');
-      fetch(url, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { accept: 'text/html' },
-      })
-        .then(function (r) {
-          return r.ok ? r.text() : Promise.reject();
-        })
-        .then(function (t) {
-          if (netFor !== uid) return; // another run was opened meanwhile
-          var doc = new DOMParser().parseFromString(t, 'text/html');
-          var bar = doc.querySelector('[data-runpart="runbar"]');
-          var next = doc.querySelector('[data-runpart="network"]');
-          if (!next || !bar || bar.getAttribute('data-run') !== uid) return;
-          ['network', 'runbar'].forEach(function (n) {
-            var a = document.querySelector('[data-runpart="' + n + '"]');
-            var b = doc.querySelector('[data-runpart="' + n + '"]');
-            if (a && b) a.replaceWith(b);
-          });
-          if (window.VantageProbeTimes) window.VantageProbeTimes.local(document);
-          if (window.PathRibbon) window.PathRibbon.init();
-          if (window.VantageProbeFold) window.VantageProbeFold.scan();
-        })
-        .catch(function () {});
-    }
-    function followRun(uid) {
-      if (!uid) return;
-      try {
-        var u = new URL(location.href);
-        if (u.searchParams.get('run') !== uid) {
-          u.searchParams.set('run', uid);
-          u.searchParams.delete('ok');
-          u.searchParams.delete('err');
-          history.replaceState(null, '', u.pathname + u.search + u.hash);
-        }
-      } catch (e) {}
-      followNetwork(uid);
-      var box = document.getElementById('run-details');
-      if (!box || box.getAttribute('data-uid') === uid) return;
-      box.setAttribute('data-uid', uid);
-      fetch('/checks/' + check + '/run-details?uid=' + encodeURIComponent(uid), {
-        credentials: 'same-origin',
-      })
-        .then(function (r) {
-          return r.ok ? r.text() : Promise.reject();
-        })
-        .then(function (htm) {
-          if (box.getAttribute('data-uid') !== uid) return; // another run was opened meanwhile
-          box.innerHTML = htm; // from the server, which escapes everything it writes
-          wireSections(box);
-        })
-        .catch(function () {});
-    }
-    var detailsBox = document.getElementById('run-details');
-    if (detailsBox) {
-      if (!detailsBox.getAttribute('data-uid'))
-        detailsBox.setAttribute('data-uid', root.getAttribute('data-uid') || '');
-      wireSections(detailsBox);
-    }
-    function load(params) {
-      var mine = ++seq,
-        q = [];
-      Object.keys(params).forEach(function (k) {
-        if (params[k] !== undefined && params[k] !== null && params[k] !== '')
-          q.push(k + '=' + encodeURIComponent(params[k]));
-      });
+    // Fetches the run and shows it. Resolves with its uid, or with nothing when it could not be fetched or another was asked for meanwhile.
+    function load(query, uid) {
+      var mine = ++seq;
+      wanted = uid;
+      loading = true;
       setBusy(true);
-      return fetch('/checks/' + check + '/run-view?' + q.join('&'), {
+      return fetch('/checks/' + check + '/run-view?' + query, {
         headers: { Accept: 'application/json' },
         credentials: 'same-origin',
       })
@@ -1118,44 +999,93 @@
           return r.json();
         })
         .then(function (d) {
-          if (mine === seq) {
-            render(d);
-            setBusy(false);
-            followRun(d && d.run && d.run.uid);
-          }
+          if (mine !== seq) return;
+          wanted = d.run ? d.run.uid : '';
+          render(d);
+          setBusy((loading = false));
+          return wanted;
         })
         .catch(function (e) {
-          if (mine === seq) {
-            setBusy(false);
-            who.textContent = 'Could not load this run. ' + (e && e.message ? e.message : '');
-          }
+          if (mine !== seq) return;
+          wanted = undefined; // it is tried again with the next change of the page
+          setBusy((loading = false));
+          who.textContent = 'Could not load this run. ' + (e && e.message ? e.message : '');
         });
     }
-    older.addEventListener('click', function () {
-      if (data && data.prev) load({ uid: data.prev });
-    });
-    newer.addEventListener('click', function () {
-      if (data && data.next) load({ uid: data.next });
-    });
+    // the run the page is about, and the ones beside it
+    function follow() {
+      var uid = root.getAttribute('data-uid') || '';
+      older.disabled = !root.getAttribute('data-prev');
+      newer.disabled = latest.disabled = !root.getAttribute('data-next');
+      setBusy(loading);
+      if (wanted === null || wanted === uid) return;
+      if (uid) load('uid=' + encodeURIComponent(uid), uid);
+      else render({ run: null });
+    }
+    function beside(button, name) {
+      button.addEventListener('click', function () {
+        setBusy(true);
+        window.VantageProbeRuns.pick(root.getAttribute(name), root);
+      });
+    }
+    beside(older, 'data-prev');
+    beside(newer, 'data-next');
     latest.addEventListener('click', function () {
-      load({ latest: 1, agent: agent });
+      setBusy(true);
+      window.VantageProbeRuns.latest(root.getAttribute('data-agent'), root);
     });
-    if (chartWrap)
-      chartWrap.addEventListener('chart-select', function (e) {
-        var dt = e.detail || {};
-        if (dt.uid) load({ uid: dt.uid });
-        else if (dt.t) load({ near: Math.round(dt.t), agent: agent });
+    // a point of a chart that stands for several runs: the one nearest to that moment (a point that is one run is picked by the page)
+    document.addEventListener(
+      'chart-select',
+      function (e) {
+        var at = e.detail || {};
+        if (at.uid || !at.t) return;
+        e.stopPropagation();
+        load(
+          'near=' +
+            Math.round(at.t) +
+            '&agent=' +
+            encodeURIComponent(root.getAttribute('data-agent') || ''),
+          null,
+        ).then(function (uid) {
+          if (uid) window.VantageProbeRuns.pick(uid, e.target);
+        });
+      },
+      true,
+    );
+
+    // whether somebody is reading this run: then the page does not go on to the next one
+    var looked = -Infinity;
+    [root, document.getElementById('run-details')].forEach(function (part) {
+      if (!part) return;
+      ['pointermove', 'wheel'].forEach(function (name) {
+        part.addEventListener(
+          name,
+          function () {
+            looked = performance.now();
+          },
+          { passive: true },
+        );
       });
-    var netChart = document.getElementById('netchart');
-    if (netChart)
-      netChart.addEventListener('chart-select', function (e) {
-        var dt = e.detail || {};
-        if (dt.uid) load({ uid: dt.uid });
-        else if (dt.t) load({ near: Math.round(dt.t), agent: agent });
+      ['pointerdown', 'keydown'].forEach(function (name) {
+        part.addEventListener(
+          name,
+          function () {
+            window.VantageProbeRuns.stay();
+          },
+          { passive: true, capture: true },
+        );
       });
-    root.__tx = { load: load };
-    var first = root.getAttribute('data-uid');
-    load(first ? { uid: first } : { latest: 1, agent: agent });
+    });
+    document.addEventListener('pulse:news', function () {
+      if (performance.now() - looked < LOOKING) window.VantageProbeRuns.stay();
+    });
+    document.addEventListener('pulse:updated', function () {
+      openSections();
+      follow();
+    });
+    openSections();
+    follow();
   }
 
   function all() {

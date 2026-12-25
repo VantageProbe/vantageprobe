@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { bulkInsert, type Deps } from './ingest';
+import { bulkInsert, type RowOf } from './bulk';
+import type { Deps } from './ingest';
 import { RateLimiter } from './ratelimit';
 
 /**
@@ -197,6 +198,31 @@ export function parseOrigins(text: string): string[] {
   return [...new Set(out)];
 }
 
+const VIEWS = {
+  site_id: 'uuid',
+  org_id: 'uuid',
+  page: 'text',
+  device: 'text',
+  nav: 'text',
+  conn: 'text',
+  lcp_ms: 'int4',
+  fcp_ms: 'int4',
+  ttfb_ms: 'int4',
+  inp_ms: 'int4',
+  cls: 'float4',
+  load_ms: 'int4',
+  browser: 'text',
+  os: 'text',
+  errors: 'int2',
+} as const;
+const ERRORS = {
+  site_id: 'uuid',
+  org_id: 'uuid',
+  page: 'text',
+  browser: 'text',
+  message: 'text',
+} as const;
+
 interface SiteRow {
   id: string;
   org_id: string;
@@ -210,76 +236,42 @@ export function registerRum(app: FastifyInstance, deps: Deps): void {
   const siteLimit = new RateLimiter(cfg.rumSiteRatePerMin);
   const known = new Map<string, { site: SiteRow | null; at: number }>(); // a minute's memory of keys, including the ones that do not exist
   const pages = new Map<string, Set<string>>();
-  const queue: unknown[][] = [];
-  const errQueue: unknown[][] = [];
+  const queue: RowOf<typeof VIEWS>[] = [];
+  const errQueue: RowOf<typeof ERRORS>[] = [];
   const MAX_QUEUE = 5000;
   let flushing = false;
   const script = () => fs.readFileSync(path.resolve(__dirname, '..', '..', 'public', 'rum.js'));
   let js: Buffer | null = null;
 
-  const flush = async () => {
-    if (flushing || (!queue.length && !errQueue.length)) return;
-    flushing = true;
-    const rows = queue.splice(0, queue.length);
+  /**
+   * Writes what is waiting in one queue. A site can be deleted while its reports wait (this replica knows a key for up to a minute): those
+   * are left out, so they cannot fail the write for every other site. When the write itself fails, as in a database blip, the reports are
+   * kept for the next one, within the queue's bound.
+   */
+  const write = async <R extends { site_id: unknown }>(
+    waiting: R[],
+    insert: (rows: R[]) => Promise<void>,
+  ) => {
+    const rows = waiting.splice(0, waiting.length);
+    if (!rows.length) return;
     try {
-      await bulkInsert(
-        db,
-        'rum_views',
-        [
-          'site_id',
-          'org_id',
-          'page',
-          'device',
-          'nav',
-          'conn',
-          'lcp_ms',
-          'fcp_ms',
-          'ttfb_ms',
-          'inp_ms',
-          'cls',
-          'load_ms',
-          'browser',
-          'os',
-          'errors',
-        ],
-        [
-          'uuid',
-          'uuid',
-          'text',
-          'text',
-          'text',
-          'text',
-          'int4',
-          'int4',
-          'int4',
-          'int4',
-          'float4',
-          'int4',
-          'text',
-          'text',
-          'int2',
-        ],
-        rows,
+      const sites = await db.query<{ id: string }>(
+        'SELECT id FROM rum_sites WHERE id = ANY($1::uuid[])',
+        [[...new Set(rows.map((r) => r.site_id))]],
       );
+      const exists = new Set<unknown>(sites.rows.map((r) => r.id));
+      await insert(rows.filter((r) => exists.has(r.site_id)));
     } catch (e) {
       console.error('real-user write failed:', (e as Error).message);
-      // keep the batch for the next flush (a database blip should not cost the views), within the queue's bound
-      queue.unshift(...rows.slice(0, Math.max(0, MAX_QUEUE - queue.length)));
+      waiting.unshift(...rows.slice(0, Math.max(0, MAX_QUEUE - waiting.length)));
     }
-    let errs: unknown[][] = [];
+  };
+  const flush = async () => {
+    if (flushing) return;
+    flushing = true;
     try {
-      errs = errQueue.splice(0, errQueue.length);
-      if (errs.length)
-        await bulkInsert(
-          db,
-          'rum_errors',
-          ['site_id', 'org_id', 'page', 'browser', 'message'],
-          ['uuid', 'uuid', 'text', 'text', 'text'],
-          errs,
-        );
-    } catch (e) {
-      console.error('real-user error write failed:', (e as Error).message);
-      errQueue.unshift(...errs.slice(0, Math.max(0, MAX_QUEUE - errQueue.length)));
+      await write(queue, (rows) => bulkInsert(db, 'rum_views', VIEWS, rows));
+      await write(errQueue, (rows) => bulkInsert(db, 'rum_errors', ERRORS, rows));
     } finally {
       flushing = false;
     }
@@ -374,26 +366,32 @@ export function registerRum(app: FastifyInstance, deps: Deps): void {
         else set.add(beacon.page);
       }
       if (queue.length < MAX_QUEUE)
-        queue.push([
-          site.id,
-          site.org_id,
-          beacon.page,
-          beacon.device,
-          beacon.nav,
-          beacon.conn,
-          beacon.lcp_ms,
-          beacon.fcp_ms,
-          beacon.ttfb_ms,
-          beacon.inp_ms,
-          beacon.cls,
-          beacon.load_ms,
-          beacon.browser,
-          beacon.os,
-          beacon.errors,
-        ]);
-      for (const m of beacon.messages)
+        queue.push({
+          site_id: site.id,
+          org_id: site.org_id,
+          page: beacon.page,
+          device: beacon.device,
+          nav: beacon.nav,
+          conn: beacon.conn,
+          lcp_ms: beacon.lcp_ms,
+          fcp_ms: beacon.fcp_ms,
+          ttfb_ms: beacon.ttfb_ms,
+          inp_ms: beacon.inp_ms,
+          cls: beacon.cls,
+          load_ms: beacon.load_ms,
+          browser: beacon.browser,
+          os: beacon.os,
+          errors: beacon.errors,
+        });
+      for (const message of beacon.messages)
         if (errQueue.length < MAX_QUEUE)
-          errQueue.push([site.id, site.org_id, beacon.page, beacon.browser, m]);
+          errQueue.push({
+            site_id: site.id,
+            org_id: site.org_id,
+            page: beacon.page,
+            browser: beacon.browser,
+            message,
+          });
       return done();
     });
   });

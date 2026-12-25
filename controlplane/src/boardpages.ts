@@ -170,7 +170,7 @@ function widgetBody(
       return html`<div class="wmap bmap" role="img" aria-label="Map of ${placed.length} places"><div class="wstage"><div class="wmap-land"></div>${placed.map(
         (x) => {
           const pt = mapPosition(x.lat, x.lon);
-          return html`<a class="mk s-${x.state}" href="/map${d.check ? `?check=${d.check}` : ''}#${x.id}" style="left:${pt.x}%;top:${pt.y}%" title="${x.place}: ${x.items.map((i) => `${i.agent.name} ${i.note}`).join('; ')}" aria-label="${x.place}">${x.items.length > 1 ? html`<b>${x.items.length}</b>` : ''}</a>`;
+          return html`<a class="mk s-${x.state}" href="/map${d.check ? `?check=${d.check}` : ''}#${x.id}" style="left:${pt.x}%;top:${pt.y}%" title="${x.place}: ${x.items.map((i, n) => html`${n ? '; ' : ''}${i.agent.name} ${i.note}`)}" aria-label="${x.place}">${x.items.length > 1 ? html`<b>${x.items.length}</b>` : ''}</a>`;
         },
       )}</div></div>
       <p class="mut bq-foot">${placed.length} place${placed.length === 1 ? '' : 's'}${problems ? html`, <span class="worse">${problems} with a problem</span>` : ', all healthy'}${unplaced.length ? ` · ${unplaced.length} without a location` : ''} · <a href="/map${d.check ? `?check=${d.check}` : ''}">Open the map</a></p>`;

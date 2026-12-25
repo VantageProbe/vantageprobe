@@ -4,7 +4,7 @@ import { storedPaths, type PathResult } from './a2a';
 import { sectionTabs, head } from './pages.kit';
 import { mapPosition } from './regions';
 import { fitBox } from './mappage';
-import { ago, html, layout } from './views';
+import { html, layout, timeAgo } from './views';
 import type { AgentRow } from './dbtypes';
 
 export interface MeshAgent {
@@ -12,7 +12,7 @@ export interface MeshAgent {
   name: string;
   site: string | null;
   enabled: boolean;
-  age: number | null;
+  lastSeen: Date | null;
   port: number | null;
   host: string | null;
   seenIp: string | null;
@@ -24,7 +24,7 @@ export interface MeshAgent {
 export interface Mesh {
   check: { id: string; name: string } | null;
   checks: { id: string; name: string }[];
-  rows: MeshAgent[]; // agents that measured
+  rows: (MeshAgent & { measured: Date })[]; // agents that measured, and when
   cols: MeshAgent[]; // agents that were measured, or could be
   paths: Map<string, PathResult & { ts: Date }>; // "from|to"
   silent: MeshAgent[]; // agents that are up but do not run the responder
@@ -36,9 +36,17 @@ const key = (from: string, to: string) => `${from}|${to}`;
 /** An agent as the mesh query returns it: its place, whether it listens for agent tests, and the address others should use. */
 type MeshAgentRow = Pick<
   AgentRow,
-  'id' | 'name' | 'site' | 'enabled' | 'echo_port' | 'seen_ip' | 'lat' | 'lon' | 'location_label'
+  | 'id'
+  | 'name'
+  | 'site'
+  | 'enabled'
+  | 'last_seen'
+  | 'echo_port'
+  | 'seen_ip'
+  | 'lat'
+  | 'lon'
+  | 'location_label'
 > & {
-  age: string | null;
   host: string | null;
   declared: boolean;
 };
@@ -52,7 +60,7 @@ export async function loadMesh(db: Db, orgId: string, checkId: string | null): P
   const check = checks.find((c) => c.id === checkId) ?? checks[0] ?? null;
   const agents = (
     await db.query<MeshAgentRow>(
-      `SELECT id, name, site, enabled, extract(epoch from now() - last_seen) AS age, echo_port, COALESCE(NULLIF(echo_address, ''), seen_ip) AS host, seen_ip, (echo_address IS NOT NULL AND echo_address <> '') AS declared, lat, lon, location_label
+      `SELECT id, name, site, enabled, last_seen, echo_port, COALESCE(NULLIF(echo_address, ''), seen_ip) AS host, seen_ip, (echo_address IS NOT NULL AND echo_address <> '') AS declared, lat, lon, location_label
        FROM agents WHERE org_id = $1 AND NOT system ORDER BY name`,
       [orgId],
     )
@@ -62,7 +70,7 @@ export async function loadMesh(db: Db, orgId: string, checkId: string | null): P
     name: a.name,
     site: a.site,
     enabled: a.enabled,
-    age: a.age === null ? null : Number(a.age),
+    lastSeen: a.last_seen,
     port: a.echo_port,
     host: a.host,
     seenIp: a.seen_ip,
@@ -73,7 +81,7 @@ export async function loadMesh(db: Db, orgId: string, checkId: string | null): P
   });
   const byId = new Map<string, MeshAgent>(agents.map((a) => [a.id as string, info(a)]));
   const paths = new Map<string, PathResult & { ts: Date }>();
-  const rows: MeshAgent[] = [];
+  const rows: Mesh['rows'] = [];
   if (check) {
     const latest = (
       await db.query('SELECT agent_uuid, uid, ts FROM run_latest WHERE check_id = $1', [check.id])
@@ -90,7 +98,7 @@ export async function loadMesh(db: Db, orgId: string, checkId: string | null): P
     for (const l of latest) {
       const from = byId.get(l.agent_uuid);
       if (!from) continue;
-      rows.push(from);
+      rows.push({ ...from, measured: l.ts });
       for (const p of peersOf.get(l.uid) ?? []) paths.set(key(from.id, p.id), { ...p, ts: l.ts });
     }
   }
@@ -103,7 +111,8 @@ export async function loadMesh(db: Db, orgId: string, checkId: string | null): P
     .filter((a): a is MeshAgent => !!a)
     .sort((a, b) => a.name.localeCompare(b.name));
   const silent = [...byId.values()].filter(
-    (a) => a.enabled && a.port === null && a.age !== null && a.age < 600,
+    (a) =>
+      a.enabled && a.port === null && a.lastSeen && Date.now() - a.lastSeen.getTime() < 600_000,
   );
   return { check, checks, rows, cols, paths, silent };
 }
@@ -387,7 +396,7 @@ export function meshPage(
     <div class="card" style="overflow-x:auto"><table class="mesh"><thead><tr><th>from \\ to</th>${m.cols.map((c) => html`<th title="${c.host}:${c.port}"><span>${c.name}</span></th>`)}</tr></thead><tbody>
       ${m.rows.map(
         (r) =>
-          html`<tr><th>${r.name}<div class="mut" style="font-weight:400;font-size:11px">${r.age !== null ? ago(r.age) : ''}</div></th>${m.cols.map(
+          html`<tr><th>${r.name}<div class="mut" style="font-weight:400;font-size:11px">${timeAgo(r.measured)}</div></th>${m.cols.map(
             (c) => {
               const x = cell(m.paths.get(`${r.id}|${c.id}`), d.metric, maxRtt, r.id === c.id);
               return html`<td class="${x.cls}" style="--i:${x.shade}" title="${x.title}">${x.text}</td>`;

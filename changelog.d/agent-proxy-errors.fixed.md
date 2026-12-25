@@ -1,0 +1,1 @@
+During an update of the control plane, a proxy in front of it often answers `404` or an error page of its own for a few seconds. The agent took that for the control plane's word: it could drop a result, end a recording, or stop sending evidence straight to the object store for ten minutes. It now tells the two apart and simply tries again.

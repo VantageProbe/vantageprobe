@@ -73,7 +73,7 @@ export async function deleteProxyProfile(db: Db, orgId: string, name: string): P
 
 /** The proxy a check names with `@name`, or undefined when it names none that exists. */
 export async function proxyByName(
-  db: Db,
+  db: Pick<Db, 'query'>,
   orgId: string,
   name: string,
 ): Promise<string | undefined> {

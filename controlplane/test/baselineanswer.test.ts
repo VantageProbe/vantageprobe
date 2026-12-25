@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { addCheckVia, makeApp, type TestCtx } from './helpers';
-import { anomalyLimit, baselineFor } from '../src/alerts';
+import { anomalyLimit, baselineFor } from '../src/baselines';
 
 // A known answer worked out by hand. 31 passing runs of 10, 20, ... 310 ms:
 //   median = the 16th value = 160

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -273,9 +272,13 @@ func (a *Agent) runBrowserOnce(ctx context.Context, j Job) runOutput {
 		defer os.Remove(netCfg)
 		args = append(args, "--config", netCfg)
 	}
-	cmd := exec.Command("npx", args...) // stopped by runUntilLimit, which lets Playwright end the test cleanly
+	cmd, jailEnv, done, jerr := a.testCommand("npx", args, netCfg, outDir) // stopped by runUntilLimit, which lets Playwright end the test cleanly
+	if jerr != nil {
+		return failed(jerr)
+	}
+	defer done()
 	cmd.Dir = a.testsDir
-	cmd.Env = subprocessEnv()
+	cmd.Env = subprocessEnv(jailEnv...)
 	for k, v := range j.Check.Env {
 		if strings.HasPrefix(k, "VANTAGEPROBE_SECRET_") || strings.HasPrefix(k, "VANTAGEPROBE_VAR_") || k == "VANTAGEPROBE_ENV" {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -466,6 +469,7 @@ func (a *Agent) runBrowserOnce(ctx context.Context, j Job) runOutput {
 	if res.Status == "failed" && res.Error == "" {
 		res.Error = firstLine(tail(stdout.String(), 1500), runErr)
 	}
+	res.Error += jailHint(res.Error, a.testsDir)
 	if lg := testOutput(stdout.String(), stderr.String()); lg != "" {
 		m := map[string]any{}
 		_ = json.Unmarshal(res.Data, &m)

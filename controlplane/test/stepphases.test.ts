@@ -55,6 +55,21 @@ describe('the parts of a run’s time', () => {
     assert.ok(odd.every((s) => s.ms >= 0));
   });
 
+  it('keeps the phases a run sent itself, once each, when it also sent the older marks', () => {
+    const both = normalizeSteps([
+      ...legacy,
+      { step: 'wait', ms: 190 },
+      { step: 'download', ms: 95 },
+    ]);
+    assert.deepEqual(both.map((s) => [s.step, s.ms]).sort(), [
+      ['connect', 30],
+      ['dns', 20],
+      ['download', 95],
+      ['tls', 50],
+      ['wait', 190],
+    ]);
+  });
+
   it('puts the stages in the order they happen, and adds the run’s own time as the total', () => {
     const order = arrangeSteps([
       { step: 'download', ms: 1 },

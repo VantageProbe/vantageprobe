@@ -177,6 +177,9 @@ agentDefaults:
   netRaw: true
   # Chromium's sandbox: auto (on where the node allows it, and the agent says why where it does not), on or off.
   browserSandbox: auto
+  # Each browser test kept apart from the others and from the agent's own files (Landlock, Linux 5.13 or later): auto (on where the
+  # node's kernel allows it, and the agent says why where it does not), on (browser tests are refused without it) or off.
+  testIsolation: auto
   # RuntimeDefault keeps user namespaces from the container, so Chromium runs without its sandbox and the agent reports it.
   # For the sandbox, put deploy/agent-seccomp.json on each node under the kubelet's seccomp folder and use
   # { type: Localhost, localhostProfile: vantageprobe/agent-seccomp.json }. See docs/kubernetes.md.

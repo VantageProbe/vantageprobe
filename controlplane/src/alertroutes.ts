@@ -4,15 +4,8 @@ import type { FastifyRequest } from 'fastify';
 import { ManageError, saveRule, validateRule } from './manage';
 import { SAMPLE } from './templating';
 import { deliver } from './notify';
-import {
-  acknowledge,
-  deleteRules,
-  muteRule,
-  readingOf,
-  resolveFiring,
-  METRIC_RULES,
-  type FetchLike,
-} from './alerts';
+import { readingOf, type Latest, type RuleKind } from './alertrules';
+import { acknowledge, closeEnded, deleteRules, muteRule } from './alerts';
 import { addTicket, removeTicket, ticketsByAlert } from './alerttickets';
 import { listMeasureAlerts } from './measurealerts';
 import { explainRun } from './why';
@@ -21,6 +14,7 @@ import * as P from './pages';
 import type { Input } from './views';
 import { isUuid } from './checkform';
 import type { UiKit } from './uikit';
+import { ALERT_PLACE } from './systemagent';
 import { param } from './input';
 import type { AlertChannelRow, AlertEventRow, CheckRow } from './dbtypes';
 import {
@@ -56,7 +50,7 @@ export function registerAlertRoutes(k: UiKit): void {
       ),
       db.query<FiringRule>(
         `SELECT r.id AS rule_id, c.id AS check_id, a.id AS agent_id, r.name AS rule, c.slug AS check, c.name AS check_name, r.severity, r.kind, r.threshold::text AS threshold,
-                (CASE WHEN a.system THEN (CASE WHEN c.type = 'heartbeat' THEN 'heartbeat' ELSE 'several locations' END) ELSE a.name END) AS agent,
+                ${ALERT_PLACE} AS agent,
                 s.since, s.acked_by, s.acked_at, s.ack_note, s.reading, s.last_notified, s.escalated_at, s.fired_run_uid AS run_uid
          FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id
                 JOIN checks c ON c.id = s.check_id JOIN agents a ON a.id = s.agent_id WHERE s.state = 'firing' AND c.org_id = $1
@@ -99,7 +93,7 @@ export function registerAlertRoutes(k: UiKit): void {
       : undefined;
     if (!ch) return reply.redirect('/alerts');
     const msg = `[TEST] This is a test alert from ${U(req).orgName} sent by ${U(req).name}.`;
-    const r = await deliver(db, cfg, (deps.fetch ?? outboundFetch) as FetchLike, deps.mail, ch, {
+    const r = await deliver(db, cfg, deps.fetch ?? outboundFetch, deps.mail, ch, {
       state: 'test',
       rule: 'Test alert',
       check: '',
@@ -206,7 +200,7 @@ export function registerAlertRoutes(k: UiKit): void {
         'UPDATE alert_rules SET enabled = NOT enabled WHERE id = $1 AND org_id = $2 RETURNING enabled',
         [id, U(req).orgId],
       );
-      if (r.rows[0] && !r.rows[0].enabled) await resolveFiring(db, U(req).orgId, [id]);
+      if (r.rows[0] && !r.rows[0].enabled) await closeEnded(db, U(req).orgId);
     }
     return reply.redirect('/alerts');
   });
@@ -357,7 +351,7 @@ export function registerAlertRoutes(k: UiKit): void {
           'UPDATE alert_rules SET enabled = $3 WHERE org_id = $1 AND id = ANY($2::uuid[])',
           [org, ids, action === 'enable'],
         );
-        if (action === 'disable') await resolveFiring(db, org, ids);
+        if (action === 'disable') await closeEnded(db, org);
       } else if (action === 'delete') await deleteRules(db, org, ids);
       else if (/^mute\d+$/.test(action) || action === 'unmute')
         for (const id of ids)
@@ -445,7 +439,7 @@ export function registerAlertRoutes(k: UiKit): void {
     const row = (
       await db.query(
         `SELECT s.*, (s.state = 'firing') AS firing, r.name AS rule_name,
-                c.name AS check_name, c.slug AS check_slug, c.type AS check_type, a.name AS agent_name, a.site AS agent_site, ec.name AS escalate_channel
+                c.name AS check_name, c.slug AS check_slug, c.type AS check_type, a.system AS hidden, a.name AS agent_name, a.site AS agent_site, ec.name AS escalate_channel
          FROM alert_state s JOIN alert_rules r ON r.id = s.rule_id JOIN checks c ON c.id = s.check_id JOIN agents a ON a.id = s.agent_id
               LEFT JOIN alert_channels ec ON ec.id = r.escalate_channel_id
          WHERE s.rule_id = $1 AND s.check_id = $2 AND s.agent_id = $3 AND r.org_id = $4 AND c.org_id = $4`,
@@ -462,19 +456,13 @@ export function registerAlertRoutes(k: UiKit): void {
         [ruleId],
       )
     ).rows[0];
-    const m = (
-      METRIC_RULES as Record<
-        string,
-        { read: (d: Record<string, unknown>) => number | null; unit: string }
-      >
-    )[rule.kind];
-    const runs = (
-      await db.query(
-        `SELECT uid, ts, status, duration_ms, dest_loss_pct, error, extra->'data' AS data FROM runs
-         WHERE check_id = $1 AND agent_uuid = $2 AND NOT manual ORDER BY ts DESC, uid DESC LIMIT 12`,
-        [checkId, agentId],
-      )
-    ).rows;
+    // an alert about the check as a whole is kept under the team's hidden agent: what it is about is every location's runs
+    const { rows: runs } = await db.query<Latest & { uid: string; ts: Date; agent: string }>(
+      `SELECT r.uid, r.ts, r.status, r.duration_ms, r.dest_loss_pct, r.error, r.suite, r.extra->'data' AS data, CASE WHEN a.system THEN '' ELSE r.agent_id END AS agent
+         FROM runs r LEFT JOIN agents a ON a.id = r.agent_uuid
+        WHERE r.check_id = $1 AND ($2::uuid IS NULL OR r.agent_uuid = $2) AND NOT r.manual ORDER BY r.ts DESC, r.uid DESC LIMIT 12`,
+      [checkId, row.hidden ? null : agentId],
+    );
     const events = (
       await db.query<AlertEventRow>(
         `SELECT * FROM alert_events WHERE org_id = $1 AND rule_id = $2 AND check_id = $3 AND ($4::uuid IS NULL OR agent_id = $4) ORDER BY ts DESC LIMIT 40`,
@@ -483,7 +471,7 @@ export function registerAlertRoutes(k: UiKit): void {
     ).rows;
     const [why, changes] = await Promise.all([
       row.firing && row.fired_run_uid
-        ? explainRun(db, checkId, agentId, row.fired_run_uid).catch(() => '')
+        ? explainRun(db, checkId, row.fired_run_uid).catch(() => '')
         : '',
       row.firing ? recentChangesText(db, org, checkId).catch(() => '') : '',
     ]);
@@ -491,7 +479,11 @@ export function registerAlertRoutes(k: UiKit): void {
       firing: row.firing,
       rule,
       check: { id: checkId, name: row.check_name, slug: row.check_slug, type: row.check_type },
-      agent: { id: agentId, name: row.agent_name, site: row.agent_site },
+      agent: {
+        id: agentId,
+        name: row.hidden ? '' : row.agent_name,
+        site: row.hidden ? null : row.agent_site,
+      },
       state: row,
       escalateChannel: row.escalate_channel,
       why,
@@ -502,17 +494,8 @@ export function registerAlertRoutes(k: UiKit): void {
         status: x.status,
         duration_ms: x.duration_ms,
         error: x.error,
-        reading:
-          readingOf(
-            rule as never,
-            {
-              status: x.status,
-              duration_ms: x.duration_ms,
-              dest_loss_pct: x.dest_loss_pct,
-              error: x.error,
-              data: x.data,
-            } as never,
-          ) || (m && x.data ? String(m.read(x.data) ?? '') : ''),
+        reading: readingOf({ kind: rule.kind as RuleKind }, x),
+        agent: x.agent,
       })),
       events,
       tickets:

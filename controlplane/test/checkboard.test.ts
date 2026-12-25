@@ -2,6 +2,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ADMIN, addCheckVia, makeApp, type TestCtx } from './helpers';
 import { checkBoard } from '../src/checkboard';
+import { assertHas, select } from './dom';
 
 // The checks list as a status board: which checks fail and where, since when, what runs next, problems first.
 describe('the checks list as a status board', () => {
@@ -116,11 +117,13 @@ describe('the checks list as a status board', () => {
     const page = (url: string) =>
       ctx.app.inject({ method: 'GET', url, headers: ADMIN }).then((r) => r.body);
     const all = await page('/checks');
-    const order = [...all.matchAll(/<div class="item" data-state="(\w+)">/g)].map((m) => m[1]);
-    assert.deepEqual(order, ['failing', 'none', 'passing', 'paused']);
+    const order = (html: string) =>
+      select(html, '.board-list > .item').map((e) => e.attrs['data-state']);
+    assert.deepEqual(order(all), ['failing', 'none', 'passing', 'paused']);
     assert.match(all, /class="bstate failing"[^>]*>.*?<b>1<\/b> Failing/s);
     assert.match(all, /<b>1<\/b> Paused/);
-    assert.match(all, /class="bfail">Failing for 2\dm/);
+    assertHas(all, '.bfail', /^Failing for 2\d min /);
+    assertHas(all, '.bfail time[datetime][data-rel="for"]', undefined, 'it goes on counting');
     assert.match(
       all,
       /<a class="brun" href="\/checks\/[0-9a-f-]+\/live\?jobs=\d+" title="Watch this run">Running<\/a>/,
@@ -129,10 +132,7 @@ describe('the checks list as a status board', () => {
     assert.match(all, /<time data-due="[^"]+"/, 'a countdown for a check that is not running');
     // the filter keeps the other filters, and the A–Z order puts the rows back by name
     const problems = await page('/checks?state=problems');
-    assert.deepEqual(
-      [...problems.matchAll(/<div class="item" data-state="(\w+)">/g)].map((m) => m[1]),
-      ['failing'],
-    );
+    assert.deepEqual(order(problems), ['failing']);
     const byName = await page('/checks?order=name');
     assert.deepEqual(
       [...byName.matchAll(/<a href="\/checks\/[^"]+">([^<]+)<\/a><span class="chip">/g)].map(

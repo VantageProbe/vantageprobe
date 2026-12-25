@@ -1,5 +1,5 @@
 import { enqueueNow, runOptions, runProgress } from './dispatch';
-import { anomalyLimit, baselineFor } from './alerts';
+import { anomalyLimit, baselineFor } from './baselines';
 import { saveCheckDb } from './ui';
 import { cloneVersion, listVersions, recordVersion, restoreVersion } from './versions';
 import type { Input, Json } from './views';

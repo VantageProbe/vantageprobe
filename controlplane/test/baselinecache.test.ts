@@ -1,7 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { addCheckVia, makeApp, type TestCtx } from './helpers';
-import { evaluateAlerts } from '../src/alerts';
+import { addCheckVia, lookAtRules, makeApp, type TestCtx } from './helpers';
 
 // Working out a check's usual duration reads two weeks of runs. With the cache on, a second result inside the window does not read them again.
 describe('the usual-duration cache', () => {
@@ -20,8 +19,8 @@ describe('the usual-duration cache', () => {
     await ctx.close();
   });
   it('reads the history once for two results', async () => {
-    const c = (await ctx.db.query(`SELECT id, slug FROM checks`)).rows[0];
-    const a = (await ctx.db.query(`SELECT id, name FROM agents WHERE NOT system LIMIT 1`)).rows[0];
+    const c = (await ctx.db.query(`SELECT id FROM checks`)).rows[0];
+    const a = (await ctx.db.query(`SELECT id FROM agents WHERE NOT system LIMIT 1`)).rows[0];
     const counting = new Proxy(ctx.db, {
       get(t, k) {
         if (k !== 'query') return Reflect.get(t, k);
@@ -31,17 +30,11 @@ describe('the usual-duration cache', () => {
         };
       },
     });
-    const run = () =>
-      evaluateAlerts(
-        counting,
-        ctx.cfg,
-        { checkId: c.id, checkSlug: c.slug, agentId: a.id, agentName: a.name, runUid: 'x' },
-        (async () => ({ ok: true, status: 200 })) as never,
-      );
-    await run();
+    const result = () => lookAtRules({ db: counting, cfg: ctx.cfg }, c.id, a.id);
+    await result();
     const first = reads;
     assert.ok(first > 0);
-    await run();
+    await result();
     assert.equal(reads, first, 'the second result used the cached figure');
   });
 });

@@ -11,7 +11,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -106,8 +105,8 @@ func (a *Agent) runRecording(ctx context.Context, r recordReq) {
 		}
 		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		code, err := a.call(cctx, a.api, "POST", path+"/state", p, &reply)
-		return code == http.StatusNotFound || (err == nil && reply.End), err == nil && code/100 == 2
+		answer, err := a.request(cctx, a.api, "POST", path+"/state", p, &reply)
+		return answer.gone() || (err == nil && reply.End), err == nil && answer.code/100 == 2
 	}
 	failWith := func(msg string) {
 		log.Printf("recording %s: %s", r.ID, msg)
@@ -120,7 +119,7 @@ func (a *Agent) runRecording(ctx context.Context, r recordReq) {
 	// a recording takes a browser's worth of memory, like a browser check
 	select {
 	case a.browserSem <- struct{}{}:
-		defer func() { <-a.browserSem }()
+		defer a.leave(laneBrowser)
 	case <-time.After(60 * time.Second): // a browser check in progress is usually done within a minute
 		failWith("This agent stayed busy with other browser tests for a minute. Pick another agent, or try again in a moment.")
 		return
@@ -170,12 +169,18 @@ func (a *Agent) runRecording(ctx context.Context, r recordReq) {
 	rctx, cancel := context.WithTimeout(ctx, recordMaxAge)
 	defer cancel()
 	node := getenv("NODE_BIN", "node")
-	cmd := exec.Command(node, scriptPath, r.URL, itoa(int64(r.Width)), itoa(int64(r.Height)), watchPath)
+	cmd, jailEnv, done, err := a.testCommand(node, []string{scriptPath, r.URL, itoa(int64(r.Width)), itoa(int64(r.Height)), watchPath}, "", dir)
+	if err != nil {
+		failWith(err.Error())
+		return
+	}
+	defer done()
 	cmd.Dir = a.testsDir
 	cmd.Env = subprocessEnv("VANTAGEPROBE_TESTS_DIR="+a.testsDir, "VANTAGEPROBE_RUNTIME_DIR="+runtimeDir,
 		"VANTAGEPROBE_PROXY="+r.Proxy, "VANTAGEPROBE_PROXY_PAC="+r.ProxyPAC, "VANTAGEPROBE_PROXY_BYPASS="+r.ProxyBypass,
 		"VANTAGEPROBE_PROXY_AUTH="+r.ProxyAuth, "VANTAGEPROBE_SITE_AUTH="+r.SiteAuth,
 		"VANTAGEPROBE_LOCALE="+r.Locale, "VANTAGEPROBE_TIMEZONE="+r.Timezone, "VANTAGEPROBE_COLOR_SCHEME="+r.ColorScheme, "VANTAGEPROBE_USER_AGENT="+r.UserAgent)
+	cmd.Env = append(cmd.Env, jailEnv...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		failWith(err.Error())
@@ -325,13 +330,13 @@ func (a *Agent) runRecording(ctx context.Context, r recordReq) {
 				Events []json.RawMessage `json:"events"`
 			}
 			cctx, c := context.WithTimeout(rctx, 25*time.Second)
-			code, err := a.call(cctx, a.poll, "GET", fmt.Sprintf("%s/inputs?after=%d&wait=10", path, after), nil, &reply)
+			answer, err := a.request(cctx, a.poll, "GET", fmt.Sprintf("%s/inputs?after=%d&wait=10", path, after), nil, &reply)
 			c()
-			if code == http.StatusNotFound || (err == nil && reply.End) {
+			if answer.gone() || (err == nil && reply.End) {
 				cancel()
 				return
 			}
-			if err != nil || code != http.StatusOK {
+			if err != nil || answer.code != http.StatusOK {
 				if !sleepCtx(rctx, time.Second) {
 					return
 				}

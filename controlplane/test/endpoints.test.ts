@@ -1,7 +1,8 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, VIEWER, enc, form, makeApp, type TestCtx } from './helpers';
-import { bssid, diagnoseResult, diagnoseSample, evaluateFleet, fleet } from '../src/endpoints';
+import { ADMIN, VIEWER, done, enc, form, makeApp, type TestCtx } from './helpers';
+import { bssid, diagnoseResult, diagnoseSample, fleet } from '../src/endpoints';
+import { fleetTick } from '../src/endpointalerts';
 import { flapping, roamVerdict, stepBreakdown } from '../src/endpointpages';
 import { retentionTick } from '../src/scheduler';
 import { assertHas, assertText } from './dom';
@@ -1123,17 +1124,8 @@ describe('endpoint agents', () => {
         samples: [sample()],
         results: [{ test_id: testId, ts: ts(), status: 'passed', duration_ms: 100 }],
       });
-    assert.equal(
-      await evaluateFleet(
-        ctx.db,
-        { cfg: ctx.cfg, fetch: fakeFetch as never },
-        (await ctx.db.query('SELECT org_id FROM endpoint_tests')).rows[0].org_id,
-        true,
-      ),
-      0,
-      'all healthy',
-    );
-    const org = (await ctx.db.query('SELECT org_id FROM endpoint_tests')).rows[0].org_id;
+    const tick = () => done(fleetTick({ db: ctx.db, cfg: ctx.cfg, fetch: fakeFetch as never }));
+    assert.equal(await tick(), 0, 'all healthy');
     for (const d of devices.slice(0, 2))
       await checkin(d.token, {
         samples: [sample()],
@@ -1147,20 +1139,12 @@ describe('endpoint agents', () => {
           },
         ],
       });
-    assert.equal(
-      await evaluateFleet(ctx.db, { cfg: ctx.cfg, fetch: fakeFetch as never }, org, true),
-      1,
-      'fires',
-    );
+    assert.equal(await tick(), 1, 'fires');
     const hits = calls.filter((c) => c.url.includes('hooks.test/ep'));
     assert.equal(hits.length, 1);
     assert.equal(hits[0].body.state, 'firing');
     assert.match(hits[0].body.message, /2 of 4 devices \(50%\) are failing.*healthy/);
-    assert.equal(
-      await evaluateFleet(ctx.db, { cfg: ctx.cfg, fetch: fakeFetch as never }, org, true),
-      0,
-      'no repeat while it stays this way',
-    );
+    assert.equal(await tick(), 0, 'no repeat while it stays this way');
     for (const d of devices)
       await checkin(d.token, {
         samples: [sample()],
@@ -1173,11 +1157,7 @@ describe('endpoint agents', () => {
           },
         ],
       });
-    assert.equal(
-      await evaluateFleet(ctx.db, { cfg: ctx.cfg, fetch: fakeFetch as never }, org, true),
-      1,
-      'resolves',
-    );
+    assert.equal(await tick(), 1, 'resolves');
     assert.equal(calls.filter((c) => c.url.includes('hooks.test/ep')).at(-1)!.body.state, 'ok');
     assert.ok(
       (

@@ -4,7 +4,7 @@ import formbody from '@fastify/formbody';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Db } from './db';
 import type { Deps } from './ingest';
-import type { FetchLike } from './alerts';
+import type { FetchLike } from './destinations';
 import { EMAIL_RE, deliver } from './notify';
 import { esc, headCommon, logoMark, THEME_SCRIPT, type Input } from './views';
 import { param } from './input';

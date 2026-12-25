@@ -1,6 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, addCheckVia, enc, form, makeApp, runCheck, type TestCtx } from './helpers';
+import { ADMIN, addCheckVia, done, enc, form, makeApp, runCheck, type TestCtx } from './helpers';
 import { encryptSecret, secretsKey } from '../src/secrets';
 import {
   testWorkflow,
@@ -261,10 +261,102 @@ describe('workflows', () => {
     await runCheck(ctx, 'site'); // recovers during the wait
     calls.length = 0;
     await ctx.db.query(`UPDATE workflow_runs SET resume_at = now() - interval '1 second'`);
-    await workflowTick({ db: ctx.db, cfg: ctx.cfg });
+    await done(workflowTick({ db: ctx.db, cfg: ctx.cfg }));
     const r = await waitFor(async () => (await runs()).find((x) => x.status === 'done'));
     assert.equal((r.steps as { id: string }[]).at(-1)!.id, 'recovered');
     assert.equal(calls.length, 0, 'the escalation was not sent for an alert that had gone');
+  });
+
+  it('goes on after a wait however long that was, and says so when a server stopped in the middle', async () => {
+    await ctx.db.query('DELETE FROM workflows; DELETE FROM workflow_runs');
+    await save('Patient', {
+      nodes: [
+        node('t', 'trigger', 'Start'),
+        node('w', 'wait', 'Give it time', { seconds: 3600 }),
+        node('c', 'request', 'Escalate', { url: 'https://tickets.test/api/create', body: '{}' }),
+      ],
+      edges: [
+        { from: 't', to: 'w' },
+        { from: 'w', to: 'c' },
+      ],
+    });
+    await runCheck(ctx, 'site');
+    await runCheck(ctx, 'site', { status: 'failed', error: 'x' });
+    await waitFor(async () => (await runs()).find((x) => x.status === 'waiting'));
+    calls.length = 0;
+    const tick = () =>
+      done(
+        workflowTick({
+          db: ctx.db,
+          cfg: ctx.cfg,
+          fetch: async (url) => {
+            calls.push({ url, method: '', body: '', headers: {} });
+            // while a step runs, the timer of this server and of another one come round
+            await workflowTick({ db: ctx.db, cfg: ctx.cfg });
+            await workflowTick({ db: new Proxy(ctx.db, {}), cfg: ctx.cfg });
+            return { ok: true, status: 200, text: async () => '{}' } as never;
+          },
+        }),
+      );
+    assert.equal(await tick(), 0, 'its time has not come');
+    // an hour later
+    await ctx.db.query(
+      `UPDATE workflow_runs SET started_at = started_at - interval '61 minutes', resume_at = resume_at - interval '61 minutes'`,
+    );
+    assert.equal(await tick(), 1);
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      ['https://tickets.test/api/create'],
+      'once',
+    );
+    assert.equal((await runs())[0].status, 'done');
+    // one that was running when its server stopped: nobody has touched it since
+    await ctx.db.query(
+      `UPDATE workflow_runs SET status = 'running', finished_at = NULL, resume_at = now() - interval '1 second'`,
+    );
+    assert.equal(await tick(), 0);
+    const [r] = await runs();
+    assert.equal(r.status, 'failed');
+    assert.equal(
+      (r.steps as { error?: string }[]).at(-1)!.error,
+      'the server restarted while this step was running',
+    );
+    await runCheck(ctx, 'site'); // so that the next failure is a new alert
+  });
+
+  it('runs a few at a time when many alerts start at once, and all of them in the end', async () => {
+    await ctx.db.query('DELETE FROM workflows; DELETE FROM workflow_runs');
+    await save('Storm', {
+      nodes: [
+        node('t', 'trigger', 'Start'),
+        node('c', 'request', 'Call', { url: 'https://tickets.test/api/create', body: '{}' }),
+      ],
+      edges: [{ from: 't', to: 'c' }],
+    });
+    await ctx.db.query(
+      `INSERT INTO workflow_runs (workflow_id, org_id, alert_key, trigger, status, resume_at, queue, context)
+       SELECT w.id, w.org_id, 'storm:' || i, 'firing', 'waiting', now(), '["t"]', '{}' FROM workflows w, generate_series(1, 40) i`,
+    );
+    let now = 0;
+    let most = 0;
+    let all = 0;
+    await done(
+      workflowTick({
+        db: ctx.db,
+        cfg: ctx.cfg,
+        fetch: async () => {
+          most = Math.max(most, ++now);
+          all++;
+          await new Promise((x) => setTimeout(x, 10));
+          now--;
+          return { ok: true, status: 200, text: async () => '{}' } as never;
+        },
+      }),
+    );
+    assert.equal(all, 40);
+    assert.ok(most > 1 && most <= 5, `${most} at the same time`);
+    assert.ok((await runs()).every((r) => r.status === 'done'));
+    await ctx.db.query('DELETE FROM workflow_runs');
   });
 
   it('a test run uses sample data and sends nothing', async () => {

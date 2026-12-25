@@ -19,15 +19,19 @@ Postgres is the one stateful part: everything else can be rebuilt or run several
 What the control plane does when the database fails or fails over:
 
 - Requests that need the database fail, `/readyz` answers `503` with the reason, and `/healthz` keeps answering `200`: the process stays up and is not restarted by a liveness check.
-- Agents get their work from the control plane, so while the control plane or its database is down no new checks start. What an agent already ran stays in its spool and is delivered when the control plane is back, so results of runs that were under way are not lost. The runs that would have started during the outage are a gap in the data. Agents that keep their own schedule while offline are not built yet.
+- Agents get their work from the control plane, so while the control plane or its database is down no new checks start. What an agent already ran stays in its spool and is delivered within a minute of the control plane being back, so results of runs that were under way are not lost. The runs that would have started during the outage are a gap in the data. Agents that keep their own schedule while offline are not built yet.
 - The replica that led (it holds a Postgres advisory lock) loses the lock with its connection; when the database answers again a replica takes it, within a few seconds, and scheduling resumes. Nobody has to restart anything.
 - Connections are opened again on demand, so the same address working again is all the control plane needs. [`deploy/failover-test.sh`](../deploy/failover-test.sh) stops and restarts a real Postgres under a running control plane and checks all of this; CI runs it.
 
 Rules for whatever sits between the control plane and Postgres:
 
-- **Session pooling only.** The control plane uses session state (`SET ROLE` and settings for team isolation, an advisory lock for leadership). PgBouncer in transaction or statement mode breaks both; use session mode, or connect directly.
+- **Session pooling only.** The control plane uses session state (`SET ROLE` and settings for team isolation, an advisory lock for leadership). PgBouncer in transaction or statement mode breaks both; use session mode, or connect directly. Notifications (`LISTEN`) do not come through one either: the control plane notices that within seconds, says so in its log and on `/readyz`, and serves waiting agents and open pages on a timer meanwhile.
 - **Writes go to the primary.** A read replica address will refuse the control plane's writes.
-- Connection limit: each replica uses up to 20 connections (the leader holds one of them for its lock).
+- Connection limit: each replica opens up to `DB_POOL_MAX` connections (20 by default; one of them holds or waits for the leader's lock), and one more that listens for notifications.
+
+## Stopping a replica
+
+On `SIGTERM` a replica lets go of everyone connected to it: open pages, waiting agents and their channels go to another replica, or come back when this one does. It finishes the requests it is answering and the alert messages it is sending, and is gone within eight seconds, less than the ten that `docker stop` allows. What does not make it is not lost: an agent sends its results again, and the next replica sends the messages that were left. So replicas can be replaced one after the other during the day.
 
 ## Knowing when VantageProbe itself is down
 

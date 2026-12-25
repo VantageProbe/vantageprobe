@@ -1,0 +1,1 @@
+A run is judged and recorded with the check as it was when the run was handed out. Saving a check while one of its runs was going could fail that run by a limit it never had, and wrote the wrong version on it. A run also counts as maintenance by when it took place, not by when its result arrived, so results sent late after a network outage are no longer mislabelled.

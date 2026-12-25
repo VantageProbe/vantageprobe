@@ -87,7 +87,7 @@ describe('failed requests of a browser run', () => {
       headers: ADMIN,
     });
     const view = r.json();
-    assert.deepEqual(view.counts, { failed: 140, http: 0, console: 1, page: 0 });
+    assert.deepEqual(view.counts, { failed: 140, http: 0 });
     assert.equal(view.errors.network.length, 25, 'the listed failures are the ones that were kept');
   });
 });

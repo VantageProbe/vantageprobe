@@ -1,0 +1,1 @@
+Errors of the network library are put into words wherever a failure is explained: `dial tcp 10.0.0.5:5432: connect: connection refused` reads "Could not connect to 10.0.0.5:5432: connection refused". The run keeps the exact message.

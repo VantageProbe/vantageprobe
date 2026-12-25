@@ -6,6 +6,8 @@ import { environmentByName } from './variables';
 import type { Input, Json, Num } from './views';
 import type { CheckRow } from './dbtypes';
 
+export { isUuid } from './uuid';
+
 export const TOKEN_PREFIX = 'cs_';
 
 export interface ApiToken {
@@ -21,9 +23,6 @@ declare module 'fastify' {
     apiToken?: ApiToken;
   }
 }
-
-export const isUuid = (s: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
 /** JSON in the API shape -> the field names the web form uses, so both go through the same validation. */
 export function checkJsonToForm(b: any): Input {

@@ -1,0 +1,1 @@
+**A control plane that is stopped is gone within seconds.** It used to wait for every open page and waiting agent, until Docker or Kubernetes killed it in the middle of whatever it was doing. It now sends them to another replica, finishes the results it is storing and the alert messages it is sending, and exits within eight seconds.

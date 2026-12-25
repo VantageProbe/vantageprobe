@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Config } from './config';
 import type { Db } from './db';
 import { hasInitialPassword } from './firstrun';
+import type { AgentRow } from './ingest';
 import { allOrgs, loginWithPassword, principalForSession, type Principal } from './users';
 import { asSystem } from './db';
 import { BUILTIN, normalize } from './permissions';
@@ -28,19 +29,14 @@ export interface User {
   /** Still the password the first start generated: the interface asks for a new one. */
   initialPassword?: boolean;
   groups?: string[] | null; // limited to these groups of checks in the active team; null or absent = everything the role allows
+  /** Set on a request for a page that keeps itself up to date: what the page stands for (see pulse.ts). */
+  pulse?: string | null;
 }
 
 declare module 'fastify' {
   interface FastifyRequest {
     user?: User;
-    agent?: {
-      id: string;
-      name: string;
-      site: string;
-      enabled: boolean;
-      org_id: string;
-      name_auto?: boolean;
-    };
+    agent?: AgentRow & { name_auto: boolean; org_slug: string };
   }
 }
 

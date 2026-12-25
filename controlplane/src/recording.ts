@@ -930,28 +930,65 @@ export function registerRecording(
   });
 }
 
-/** What the agent is told when it picks a session up. */
-export async function takeRecording(db: Db, cfg: Config, agentId: string) {
-  const r = (
-    await db.query(
-      `UPDATE record_sessions SET status = 'running'
-       WHERE id = (SELECT id FROM record_sessions WHERE agent_id = $1 AND status = 'pending' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-       RETURNING id, org_id, start_url, width, height, network`,
-      [agentId],
-    )
-  ).rows[0];
-  if (!r) return undefined;
-  const net = await recordingNetwork(db, cfg, r.org_id as string, r.start_url as string, r.network);
-  return {
-    id: r.id as string,
-    url: r.start_url as string,
-    width: r.width as number,
-    height: r.height as number,
-    ...net,
-    scripts: recorderScripts(),
-    // the runner that tries steps in the live browser: this one, not whatever copy the agent's tests folder was last given
-    runtime: (await runtimeSource()) ?? '',
-  };
+/** What an agent needs to open a browser for a person who wants to record a test. */
+export interface RecordingOrder {
+  id: string;
+  url: string;
+  width: number;
+  height: number;
+  scripts: string;
+  runtime: string;
+  [network: string]: unknown;
+}
+
+/**
+ * The recordings people asked these agents for: the oldest one waiting for each. Each is handed out once. One that cannot be prepared ends as
+ * failed, with the reason, so the person sees it and nobody else waits for it.
+ */
+export async function takeRecordings(
+  db: Db,
+  cfg: Config,
+  agentIds: string[],
+): Promise<Map<string, RecordingOrder>> {
+  const orders = new Map<string, RecordingOrder>();
+  const { rows } = await db.query(
+    `UPDATE record_sessions SET status = 'running'
+      WHERE status = 'pending' AND id = ANY (ARRAY(
+        SELECT DISTINCT ON (agent_id) id FROM record_sessions
+         WHERE agent_id = ANY($1::uuid[]) AND status = 'pending' ORDER BY agent_id, created_at))
+      RETURNING id, agent_id, org_id, start_url, width, height, network`,
+    [agentIds],
+  );
+  for (const r of rows) {
+    try {
+      const net = await recordingNetwork(db, cfg, r.org_id, r.start_url, r.network);
+      orders.set(r.agent_id, {
+        id: r.id,
+        url: r.start_url,
+        width: r.width,
+        height: r.height,
+        ...net,
+        scripts: recorderScripts(),
+        // the runner that tries steps in the live browser: this one, not whatever copy the agent's tests folder was last given
+        runtime: (await runtimeSource()) ?? '',
+      });
+    } catch (e) {
+      console.error(`recording ${r.id} could not be prepared:`, (e as Error).message);
+      await db.query(
+        `UPDATE record_sessions SET status = 'failed', error = $2, ended_at = now() WHERE id = $1`,
+        [r.id, 'The recording could not be prepared. Look in the log of the control plane.'],
+      );
+    }
+  }
+  return orders;
+}
+
+/** An agent that was handed a recording never received it: it waits again. */
+export async function returnRecording(db: Db, id: string): Promise<void> {
+  await db.query(
+    `UPDATE record_sessions SET status = 'pending' WHERE id = $1 AND status = 'running' AND frame_seq = 0`,
+    [id],
+  );
 }
 
 const NET_KEYS = [

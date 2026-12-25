@@ -26,7 +26,7 @@ import { netOptions, netSeen } from './netmeasures';
 import { checkOverview, checkSeries, checkSeriesMulti, parseMetrics } from './chartdata';
 import { locationGrid, locationGridHtml } from './locationgrid';
 import { registerLive } from './livepage';
-import { registerTxView } from './txview';
+import { besideRun, registerTxView } from './txview';
 import { ACTIVE_NOW } from './maintenance';
 import type { Input } from './views';
 import type {
@@ -43,7 +43,7 @@ import type {
   LatestRunRow,
   PathChange,
 } from './pages.checkdetail';
-import { networkStrip, type StepRow } from './pages.runblocks';
+import type { StepRow } from './pages.runblocks';
 import { getRepo, orgTestsDir } from './testrepo';
 import { secretsInTest } from './testsecrets';
 import { checkUses } from './checkuses';
@@ -54,7 +54,6 @@ import { canLoadDemo, removeDemo, seedDemo } from './demo';
 import { cleanSettings, filmstripMode, teamBrowserSettings } from './browsersettings';
 import { settingsOrigin } from './settingsorigin';
 import { runExtras } from './runextras';
-import { runDetails } from './pages.rundetails';
 import {
   applyChoices,
   explain,
@@ -335,53 +334,6 @@ export function registerCheckRoutes(k: UiKit): void {
         ).rows[0]
       : undefined;
 
-  ui.get('/checks/:id/run-details', async (req, reply) => {
-    const c = await loadCheck(req, param(req, 'id'));
-    if (!c) return reply.code(404).send('Check not found');
-    const uid = String((req.query as Input).uid ?? '');
-    const run = /^job-\d+$/.test(uid)
-      ? (
-          await db.query<RunRow>(
-            'SELECT * FROM runs WHERE uid = $1 AND check_id = $2 AND org_id = $3',
-            [uid, c.id, U(req).orgId],
-          )
-        ).rows[0]
-      : undefined;
-    if (!run) return reply.code(404).send('Run not found');
-    const files = await listFiles(cfg, run.uid);
-    const extras = await runExtras(db, U(req).orgId, run, 'browser', files);
-    const perf = (
-      await db.query<PagePerfRow>('SELECT * FROM page_perf WHERE run_uid = $1 ORDER BY page', [
-        run.uid,
-      ])
-    ).rows;
-    return reply
-      .header('cache-control', 'no-store')
-      .type('text/html; charset=utf-8')
-      .send(
-        String(
-          runDetails(
-            {
-              run,
-              files,
-              perf,
-              net: networkStrip(
-                (
-                  await db.query<HopRow>('SELECT * FROM hops WHERE run_uid = $1 ORDER BY hop', [
-                    run.uid,
-                  ])
-                ).rows,
-                run,
-              ),
-              ...extras,
-              expectQuality: c.type === 'browser' && c.config?.quality !== false,
-            },
-            can(U(req), 'checks.edit'),
-          ),
-        ),
-      );
-  });
-
   ui.get('/checks/:id', async (req, reply) => {
     const c = await loadCheck(req, param(req, 'id'));
     if (!c) return reply.code(404).send('Check not found');
@@ -466,7 +418,10 @@ export function registerCheckRoutes(k: UiKit): void {
               )
             : undefined,
         ...(c.type === 'browser'
-          ? await runExtras(db, U(req).orgId, run, 'browser', files)
+          ? {
+              ...(await runExtras(db, U(req).orgId, run, 'browser', files)),
+              beside: await besideRun(db, run),
+            }
           : { story: await failureStory(db, U(req).orgId, run, c.type, files).catch(() => null) }),
         routes: run.agent_id
           ? {
@@ -623,6 +578,7 @@ export function registerCheckRoutes(k: UiKit): void {
         versions: await listVersions(db, U(req).orgId, c.id),
         current: await snapshotOf(db, U(req).orgId, c.id),
         opened: !!asked && sel?.run.uid === asked,
+        newest: !!sel && agentRuns[0]?.uid === sel.run.uid,
         flash: { ok: String(q.ok ?? ''), err: String(q.err ?? '') },
         settings:
           c.type === 'browser' && c.config?.spec

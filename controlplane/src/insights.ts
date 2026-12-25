@@ -5,7 +5,8 @@ import type { Db } from './db';
 import { hostOf, OutsideView, type Corroboration } from './outside';
 import { loadPaths, pickUpstream, type Upstream } from './upstream';
 import { explainIncident, incidentHref, type Explanation } from './rootcause';
-import { ago as agoSecs, dot, html, layout, when, type Input } from './views';
+import { dot, html, layout, timeAgo, timeSince, when, type Input } from './views';
+import { spanText } from './spantext';
 
 /**
  * Network insights: when several of your own vantage points (agents and enrolled devices) fail at
@@ -307,11 +308,7 @@ export async function providerIncidents(db: Db, orgId: string): Promise<Incident
   }));
 }
 
-const ago = (d: Date) => agoSecs((Date.now() - d.getTime()) / 1000);
-const dur = (a: Date, b: Date | null) => {
-  const m = Math.max(1, Math.round(((b ?? new Date()).getTime() - a.getTime()) / 60000));
-  return m >= 120 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
-};
+const dur = (a: Date, b: Date | null) => (b ? spanText(b.getTime() - a.getTime()) : timeSince(a));
 
 /**
  * Adds the outside view to the incidents that are ongoing or recent: the destination's visibility
@@ -388,7 +385,7 @@ export function incidentPage(u: User, i: Incident, w: Explanation): string {
       .evid{margin:0;padding-left:18px}.evid li{margin:4px 0}.evid.against li{opacity:.85}
       .tl{list-style:none;margin:0;padding:0;border-left:2px solid var(--line,rgba(127,127,127,.3))}.tl li{position:relative;padding:4px 0 8px 16px}.tl li::before{content:'';position:absolute;left:-6px;top:9px;width:10px;height:10px;border-radius:50%;background:var(--mut,#888)}
       .tl li.bad::before{background:var(--bad,#d33)}.tl li.warn::before{background:var(--warn,#d90)}.tl li.ok::before{background:var(--ok,#2a2)}.tl li.info::before{background:var(--acc,#36c)}.tl time{font-variant-numeric:tabular-nums;opacity:.75;margin-right:8px}</style>
-    <div class="head"><div><a class="mut" href="/insights">Incidents</a><h1>${i.check ?? 'Incident'}</h1><div class="sub">${i.end === null ? 'Ongoing' : 'Resolved'} · started ${when(i.start)} (${ago(i.start)}) · ${i.end === null ? 'lasting' : 'lasted'} ${dur(i.start, i.end)} · ${i.sites.length} of ${i.total} vantage point${i.total === 1 ? '' : 's'}</div></div>${i.checkId ? html`<a class="btn right" href="/checks/${i.checkId}">Open check</a>` : ''}</div>
+    <div class="head"><div><a class="mut" href="/insights">Incidents</a><h1>${i.check ?? 'Incident'}</h1><div class="sub">${i.end === null ? 'Ongoing' : 'Resolved'} · started ${when(i.start)} (${timeAgo(i.start)}) · ${i.end === null ? 'lasting' : 'lasted'} ${dur(i.start, i.end)} · ${i.sites.length} of ${i.total} vantage point${i.total === 1 ? '' : 's'}</div></div>${i.checkId ? html`<a class="btn right" href="/checks/${i.checkId}">Open check</a>` : ''}</div>
     <div class="banner ${i.end === null ? 'bad' : 'ok'}" role="status"><div><b>${w.verdict}.</b> ${w.reason}</div></div>
     <h2>What could explain it</h2>
     <p class="mut">Ranked by whether anything speaks against a cause, then by how many independent observations speak for it. No score is invented: every observation is listed, so you can check the reasoning.</p>
@@ -423,7 +420,7 @@ export function insightsPage(
       ${i.checkId ? html`<a class="btn sm right" href="/checks/${i.checkId}">Open check</a>` : html`<a class="btn sm right" href="/endpoints/tests">App experience</a>`}</div>
     ${i.why ? whyBox(i, i.why) : ''}
     ${i.why ? '' : html`<p style="margin:8px 0">${i.summary}.</p>`}
-    <div class="facts"><div><span>Started</span>${when(i.start)} (${ago(i.start)})</div><div><span>${i.end === null ? 'Lasting' : 'Lasted'}</span>${dur(i.start, i.end)}</div>
+    <div class="facts"><div><span>Started</span>${when(i.start)} (${timeAgo(i.start)})</div><div><span>${i.end === null ? 'Lasting' : 'Lasted'}</span>${dur(i.start, i.end)}</div>
       ${i.kind === 'service' ? html`<div><span>Affected sites</span>${i.sites.join(', ')}</div><div><span>Failed runs</span>${i.failedRuns}</div>` : ''}
       ${i.upstream && i.kind === 'service' ? html`<div><span>${i.upstream.confidence === 'likely' ? 'Likely upstream' : 'Possible upstream'}</span>${i.upstream.org ?? ''} (AS${i.upstream.asn}): ${i.upstream.failingOn} of ${i.upstream.failing} failing paths${i.upstream.healthy ? `, ${i.upstream.healthyOn} of ${i.upstream.healthy} working` : ''}</div>` : ''}
       ${i.suspect && i.kind === 'service' ? html`<div><span>Path stops in</span>${i.suspect.org}${i.suspect.asn ? ` (AS${i.suspect.asn})` : ''}, hop ${i.suspect.hop}</div>` : ''}</div>

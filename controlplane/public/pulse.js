@@ -1,292 +1,281 @@
-/* Keeps a page up to date without reloading it. Every few seconds it asks the server whether what this page shows has changed (/ui/pulse).
-   When it has, it fetches the page again and changes only what is different, in place: the numbers, the rows, the badges. Nothing is
-   reloaded, so nothing flashes, and what the person is doing stays as it is:
+/* Keeps an open page true without loading it again. The page came with a token that stands for what it shows (src/pulse.ts). When the server's token is
+   another one, the page as it is now is fetched and brought on screen in place (livepatch.js), so nothing flashes and what the person is doing stays as
+   it is. "pulse:updated" tells the other scripts of it; its `news` says whether something is new on the server.
 
-     - a part a script has taken over (a chart, a range strip, a picker) is left to that script, which refreshes its own data for the window
-       and measure that were chosen (it hears "pulse:updated");
-     - a form field is never touched, and neither is a part with a field being typed in or text being selected;
-     - an open menu or a held mouse button holds the update back for a moment, not for good;
-     - scrolling, tabs, open sections and the zoom of a chart do not move.
+     - The server says when it is worth asking: a stream (/ui/events), open while the page is visible. Without it the page asks every few seconds.
+     - The first change after a quiet time shows at once. On a busy page the next one waits a few seconds, and longer where the server needs long for
+       the page, so an open page costs it at most a tenth of its time.
+     - Not while a mouse button is held or a menu is open, and a click that was under way when something moved does not land on what took its place.
+     - A change that cannot be made in place (a chart appears) loads the page again, once the person is done with a field.
 
-   If a change cannot be applied safely (a part with a chart appears or goes away), the page is reloaded as before, and only then does it wait for
-   the person to be done with a field. A "Live" button in the top bar pauses all of it. */
+   Picking a run or a period on the page goes the same way: the address is changed, and `show` brings the page for it on screen.
+
+   The button in the top bar says how it stands and pauses all of it. A page that nothing changes on by itself does not have it. Such a page can still
+   wait for one thing, the network path of its run, which follows some seconds later: the part that says so names the run (data-awaits), and the page
+   is brought up to date when the path is there or will not come any more. */
 (function () {
-  var meta = document.querySelector('meta[name="pulse"]');
-  if (!meta || /\/(new|edit)(\/|$)/.test(location.pathname)) return; // a form being filled in is never refreshed
-  var EVERY = window.PULSE_EVERY || 10000, // between questions
-    IDLE = window.PULSE_IDLE || 1500, // how long since the last key press before a reload (only the fallback) is allowed
-    KEY = 'pulse-paused',
-    path = location.pathname,
-    base = null,
-    timer = 0,
-    last = 0,
+  'use strict';
+  var meta = document.querySelector('meta[name="pulse"]'),
+    main = document.getElementById('main'),
+    sent = window.mainAsSent;
+  if (!meta || !main || !sent) return;
+  window.mainAsSent = null;
+
+  var EVERY = window.PULSE_EVERY || 10000, // between questions, without the stream
+    RARELY = EVERY * 6, // between questions with it, and at most between two updates
+    GAP = EVERY / 2, // at least between two updates
+    SOON = Math.min(200, GAP),
+    IDLE = window.PULSE_IDLE || 1500, // how long since the last key press before the page may be loaded again
+    MOMENT = 500, // a click that comes sooner after a change was aimed at what was there before
+    PAUSED = 'pulse-paused',
+    PLACE = 'pulse:' + location.pathname;
+  var update = window.LivePatch(main, sent),
+    token = meta.getAttribute('content'), // what the page on screen stands for; null when nothing on it changes by itself
     paused = false,
-    stale = false,
-    working = false,
-    held = false,
+    stale = false, // it can only go on by loading the page again
+    signedOut = false,
+    failed = 0, // questions in a row without an answer
+    owed = false, // a part that was in use was left as it was
     pill = null;
 
   try {
-    paused = localStorage.getItem(KEY) === '1';
+    paused = localStorage.getItem(PAUSED) === '1';
   } catch (e) {}
 
-  // the page as the server first sent it, and which part of the page on screen each part of it is
-  var pristine = null,
-    liveOf = new WeakMap();
-  // parts that a script builds or fills: when one appears or goes away, applying the change by hand is not safe
-  var OWNED =
-    '.ichart, .rangenav, select[data-picker], [data-spec], [data-runpart], [data-nextrun], .chart, canvas, iframe, video';
-
-  // which element on screen each element of the server's page is. Scripts add elements (a button, a dropdown) between the server's, so the two are
-  // matched in order by tag and id, skipping what a script added.
-  function pair(p, l) {
-    liveOf.set(p, l);
-    var at = 0;
-    for (var i = 0; i < p.children.length; i++) {
-      var pc = p.children[i];
-      for (var j = at; j < l.children.length; j++) {
-        var lc = l.children[j];
-        if (lc.tagName === pc.tagName && (!pc.id || pc.id === lc.id)) {
-          pair(pc, lc);
-          at = j + 1;
-          break;
-        }
-      }
-    }
+  function here() {
+    return location.pathname + location.search;
   }
-  // The page as the server sends it, not as it is now: scripts have already changed the page by the time this one runs (the tabs, the folds), and
-  // what they changed must not be mistaken for something the server changed. So the server is asked once for the page it has just sent.
-  function baseline() {
-    return fetch(location.pathname + location.search, {
-      credentials: 'same-origin',
-      headers: { accept: 'text/html' },
-    })
-      .then(function (r) {
-        if (!r.ok || r.redirected) throw new Error('not the page');
-        return r.text();
-      })
-      .then(function (html) {
-        var m = document.getElementById('main');
-        var doc = new DOMParser().parseFromString(html, 'text/html').getElementById('main');
-        if (!m || !doc) return;
-        pair(doc, m);
-        pristine = doc;
-      })
-      .catch(function () {});
+  // the run whose network path this page says is still to come
+  function awaited() {
+    var part = main.querySelector('[data-awaits]');
+    return part ? part.getAttribute('data-awaits') : null;
+  }
+  function alive() {
+    return token !== null || !!awaited();
   }
 
-  // the range strip fetched the page for a new window and took its numbers from it: that page is the one to compare with from now on
-  document.addEventListener('rangenav:page', function (e) {
-    var m = document.getElementById('main');
-    var doc = e.detail && e.detail.doc && e.detail.doc.getElementById('main');
-    if (!m || !doc || !pristine) return;
-    liveOf = new WeakMap();
-    pair(doc, m);
-    pristine = doc;
-  });
+  // ---- what the person is doing ----
 
+  var held = false,
+    typed = -Infinity;
   addEventListener(
     'keydown',
     function () {
-      last = Date.now();
+      typed = performance.now();
     },
     { passive: true, capture: true },
   );
+  ['pointerup', 'pointercancel'].forEach(function (name) {
+    addEventListener(
+      name,
+      function () {
+        held = false;
+      },
+      true,
+    );
+  });
+  function handsOn() {
+    return (
+      held ||
+      !!document.querySelector(
+        'details.pop[open], dialog[open], .modal.open, .ichart-menu:not([hidden])',
+      )
+    );
+  }
+
+  // What can be pressed and where it stood before the last change, for a moment.
+  var PRESSED = 'a[href], button, input, select, textarea, summary, label',
+    stood = null,
+    early = false;
+  function remember() {
+    var places = new Map();
+    main.querySelectorAll(PRESSED).forEach(function (e) {
+      places.set(e, e.getBoundingClientRect());
+    });
+    return places;
+  }
   addEventListener(
     'pointerdown',
-    function () {
+    function (e) {
       held = true;
+      var pressed = stood && e.target.closest ? e.target.closest(PRESSED) : null,
+        was = pressed && stood.get(pressed);
+      early =
+        !!pressed &&
+        main.contains(pressed) &&
+        !(
+          was &&
+          e.clientX >= was.left &&
+          e.clientX <= was.right &&
+          e.clientY >= was.top &&
+          e.clientY <= was.bottom
+        );
     },
     true,
   );
-  addEventListener(
-    'pointerup',
-    function () {
-      held = false;
-    },
-    true,
-  );
-  addEventListener(
-    'pointercancel',
-    function () {
-      held = false;
-    },
-    true,
-  );
+  ['mousedown', 'click', 'auxclick'].forEach(function (name) {
+    addEventListener(
+      name,
+      function (e) {
+        if (!early || !e.detail) return; // (a key that presses a button has no count of clicks)
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      },
+      true,
+    );
+  });
 
-  function isControl(el) {
-    return /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
-  }
-  function owned(n) {
-    return n.nodeType === 1 && (n.matches(OWNED) || !!n.querySelector(OWNED));
-  }
-  // someone is using this part: a field inside it has the focus, or text inside it is selected
-  function inUse(l) {
-    var a = document.activeElement;
-    if (a && a !== document.body && l.contains(a) && (isControl(a) || a.isContentEditable))
-      return true;
-    var s = getSelection();
-    return !!(s && !s.isCollapsed && (l.contains(s.anchorNode) || l.contains(s.focusNode)));
-  }
-  function menuOpen() {
-    return !!document.querySelector('details.pop[open], dialog[open], .modal.open');
-  }
+  // ---- one page after another ----
 
-  // ---- changing the page where it is different ----
+  var turn = 0, // of the pages asked for, the last one counts
+    busy = 0,
+    rest = 0, // no other page before this moment
+    CANNOT = new Error('not by hand');
 
-  // the two trees are the same: what the page shows for the old one it shows for the new one
-  function carry(p, n) {
-    var l = liveOf.get(p);
-    if (l) liveOf.set(n, l);
-    for (var i = 0; i < p.children.length && i < n.children.length; i++)
-      carry(p.children[i], n.children[i]);
-  }
-
-  function syncAttrs(p, n, l, untouched, out) {
-    var names = {};
-    [].forEach.call(p.attributes, function (a) {
-      names[a.name] = 1;
-    });
-    [].forEach.call(n.attributes, function (a) {
-      names[a.name] = 1;
-    });
-    Object.keys(names).forEach(function (k) {
-      var pv = p.getAttribute(k),
-        nv = n.getAttribute(k);
-      if (pv === nv || (k === 'open' && l.tagName === 'DETAILS')) return;
-      if (k === 'data-spec' && nv !== null) out.charts.push([l, nv]);
-      // an attribute a script has changed since the page came is that script's now
-      if (untouched || l.getAttribute(k) === pv) {
-        if (nv === null) l.removeAttribute(k);
-        else l.setAttribute(k, nv);
-      }
-    });
+  // Fetches the page for the address and brings it on screen. False when that was overtaken: by a later one, or (`live`) by what the person is
+  // doing. `fits` can look at the page first and refuse it.
+  function take(live, fits) {
+    var url = here(),
+      mine = ++turn,
+      began = performance.now();
+    return fetch(url, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { accept: 'text/html' },
+    })
+      .then(function (r) {
+        if (r.status === 403 || r.status === 404 || r.redirected) throw CANNOT; // it is not there any more, or not for this person: loading it says so
+        if (!r.ok) throw new Error(String(r.status));
+        return r.text();
+      })
+      .then(function (text) {
+        if (mine !== turn || (live && (url !== here() || handsOn()))) return false;
+        rest =
+          performance.now() + Math.min(RARELY, Math.max(GAP, 10 * (performance.now() - began)));
+        var doc = new DOMParser().parseFromString(text, 'text/html'),
+          now = doc.getElementById('main'),
+          says = doc.querySelector('meta[name="pulse"]');
+        if (!now || !says || (fits && !fits(doc))) throw CANNOT;
+        // after a change the person asked for, a click is meant for what is there now
+        var places = live ? remember() : null,
+          done = update(now),
+          was = token;
+        if (!done) throw CANNOT;
+        stood = places;
+        setTimeout(function () {
+          if (stood === places) stood = null;
+        }, MOMENT);
+        token = says.getAttribute('content');
+        owed = done.owed;
+        document.dispatchEvent(
+          new CustomEvent('pulse:updated', { detail: { news: token !== was } }),
+        );
+        return true;
+      });
   }
 
-  // a list of rows or blocks that has more or fewer of them: take away what went, put in what came, leave the rest where it is
-  function reconcileList(p, n, l, out) {
-    var pe = p.children,
-      ne = n.children,
-      i = 0;
-    while (i < pe.length && i < ne.length && pe[i].isEqualNode(ne[i])) i++;
-    var pj = pe.length,
-      nj = ne.length;
-    while (pj > i && nj > i && pe[pj - 1].isEqualNode(ne[nj - 1])) {
-      pj--;
-      nj--;
-    }
-    var k;
-    for (k = i; k < pj; k++) {
-      var gone = liveOf.get(pe[k]);
-      if (!gone || gone.parentNode !== l || owned(gone) || inUse(gone)) return false;
-    }
-    for (k = i; k < nj; k++) if (owned(ne[k])) return false;
-    var before = null;
-    if (pj < pe.length) {
-      before = liveOf.get(pe[pj]);
-      if (!before || before.parentNode !== l) return false;
-    }
-    for (k = i; k < pj; k++) l.removeChild(liveOf.get(pe[k]));
-    for (k = i; k < nj; k++) {
-      var c = document.importNode(ne[k], true);
-      l.insertBefore(c, before);
-      pair(ne[k], c);
-    }
-    for (k = 0; k < i; k++) carry(pe[k], ne[k]);
-    for (k = 0; k < pe.length - pj; k++) carry(pe[pj + k], ne[nj + k]);
-    return true;
+  // true when the page has to be taken in again
+  function ask() {
+    var run = awaited(),
+      asked = Date.now();
+    return fetch(
+      '/ui/pulse?path=' +
+        encodeURIComponent(location.pathname) +
+        (run ? '&awaits=' + encodeURIComponent(run) : ''),
+      { credentials: 'same-origin', headers: { accept: 'application/json' } },
+    )
+      .then(function (r) {
+        signedOut = r.status === 401 || r.redirected;
+        if (signedOut || !r.ok) throw new Error(String(r.status));
+        return r.json();
+      })
+      .then(function (j) {
+        document.dispatchEvent(
+          new CustomEvent('pulse:clock', { detail: { server: j.now, asked: asked } }),
+        );
+        return j.token !== token || (!!run && !j.waiting) || again;
+      });
   }
 
-  // p: that part of the page as the server first sent it; n: as it is now; l: what is on screen. Returns false when the change cannot be applied here.
-  function sync(p, n, l, out) {
-    liveOf.set(n, l);
-    if (p.isEqualNode(n)) {
-      carry(p, n);
-      return true;
-    }
-    var untouched = l.isEqualNode(p); // nothing has changed it since the server sent it: not a script, not the person
-    if (!isControl(l)) syncAttrs(p, n, l, untouched, out);
-    if (isControl(l)) return true; // what is typed or chosen in a field is the person's
-    var pe = p.children,
-      ne = n.children;
-    if (!pe.length && !ne.length) {
-      if (
-        p.textContent !== n.textContent &&
-        !inUse(l) &&
-        (untouched || l.textContent === p.textContent)
+  var again = false, // take the page in whatever the token says
+    heard = false, // something may have changed since the last question
+    timer = 0,
+    due = Infinity;
+  // looks again after `ms`, or sooner when that was planned already
+  function later(ms) {
+    var at = performance.now() + ms;
+    if (at >= due) return;
+    clearTimeout(timer);
+    due = at;
+    timer = setTimeout(look, ms);
+  }
+  function look() {
+    clearTimeout(timer);
+    due = Infinity;
+    if (paused || stale || signedOut || document.hidden || !alive()) return;
+    heard = heard || busy > 0;
+    if (busy) return;
+    var wait = Math.max(rest - performance.now(), handsOn() ? 5 * SOON : 0);
+    if (wait > 0) return later(wait);
+    busy++;
+    heard = false;
+    ask()
+      .then(function (changed) {
+        failed = 0;
+        if (!changed) return true;
+        // what goes along with the latest run can still settle for the one it shows (txview.js)
+        document.dispatchEvent(new CustomEvent('pulse:news'));
+        return take(true);
+      })
+      .then(
+        function (done) {
+          if (done) again = false;
+          else heard = true;
+        },
+        function (e) {
+          if (e === CANNOT) loadAgain();
+          else failed++;
+        },
       )
-        l.textContent = n.textContent;
-      return true;
-    }
-    var sameShape = pe.length === ne.length && p.childNodes.length === n.childNodes.length;
-    for (var i = 0; sameShape && i < pe.length; i++)
-      if (pe[i].tagName !== ne[i].tagName) sameShape = false;
-    if (sameShape) {
-      // text between the elements, when the part is as the server sent it
-      if (untouched && l.childNodes.length === p.childNodes.length)
-        for (var t = 0; t < p.childNodes.length; t++) {
-          var pc = p.childNodes[t],
-            nc = n.childNodes[t];
-          if (pc.nodeType === 3 && nc.nodeType === 3 && pc.nodeValue !== nc.nodeValue && !inUse(l))
-            l.childNodes[t].nodeValue = nc.nodeValue;
-        }
-      for (var j = 0; j < pe.length; j++) {
-        var child = liveOf.get(pe[j]);
-        if (child && child.isConnected && l.contains(child)) {
-          if (!sync(pe[j], ne[j], child, out)) return false;
-        } else if (pe[j].isEqualNode(ne[j])) carry(pe[j], ne[j]);
-        else return false; // a changed part with no counterpart on screen (a script took it away): not safe to change by hand
-      }
-      return true;
-    }
-    return reconcileList(p, n, l, out);
+      .then(function () {
+        busy--;
+        if (!alive()) quiet();
+        mark();
+        if (!failed && performance.now() > refused + RARELY) listen();
+        later(heard ? SOON : pushing && !failed ? RARELY : EVERY);
+      });
   }
 
-  function updateInPlace(html) {
-    var doc = new DOMParser().parseFromString(html, 'text/html');
-    var nextMain = doc.getElementById('main');
-    var m = document.getElementById('main');
-    if (!nextMain || !m || !pristine) return false;
-    var out = { charts: [] };
-    var ok = sync(pristine, nextMain, m, out);
-    if (!ok) return false;
-    pristine = nextMain;
-    // a chart that is not the range strip's own: its new data, for the window it has
-    out.charts.forEach(function (c) {
-      var el = c[0];
-      try {
-        var wrap = el.parentElement && el.parentElement.id;
-        if (wrap && document.querySelector('.rangenav[data-chart="' + wrap + '"]')) return; // the strip refreshes its own chart
-        if (el.__chart) {
-          var spec = JSON.parse(c[1]);
-          el.__chart.setData(
-            {
-              series: spec.series,
-              marks: spec.marks,
-              bin: spec.bin,
-              exact: spec.exact,
-              unit: spec.unit,
-              label: spec.label,
-            },
-            null,
-            true,
-          );
-        }
-      } catch (e) {}
-    });
-    document.dispatchEvent(new CustomEvent('pulse:updated'));
-    return true;
+  // The address was changed on this page, to another run or another period: the page for it comes on screen. False when yet another was asked for
+  // meanwhile. Rejects when the page has to be loaded instead.
+  function show(fits) {
+    busy++;
+    return take(false, fits)
+      .then(
+        function (done) {
+          if (done) again = false;
+          return done;
+        },
+        function (e) {
+          again = true; // the address says something else than the page
+          throw e;
+        },
+      )
+      .finally(function () {
+        busy--;
+        mark();
+        later(heard ? SOON : EVERY);
+      });
   }
 
-  // ---- when to change it ----
+  // ---- loading the page again, when there is no other way ----
 
-  // a field the person has changed and not saved: only the reload fallback has to care, since the update in place never touches a field
+  // a field the person has changed and not saved
   function dirty() {
-    var fields = document.querySelectorAll('main input, main textarea, main select');
+    var fields = main.querySelectorAll('input, textarea, select');
     for (var i = 0; i < fields.length; i++) {
       var f = fields[i];
-      if (f.type === 'hidden' || f.type === 'search' || f.type === 'button' || f.type === 'submit')
-        continue;
+      if (/^(hidden|search|button|submit)$/.test(f.type)) continue;
       if (f.tagName === 'SELECT') {
         for (var j = 0; j < f.options.length; j++)
           if (f.options[j].selected !== f.options[j].defaultSelected) return true;
@@ -296,138 +285,70 @@
     }
     return false;
   }
-
-  // for the reload fallback only: the person is in the middle of something that a reload would lose
-  function busyForReload() {
-    if (dirty() || held || menuOpen()) return true;
+  function inTheMiddle() {
+    if (handsOn() || performance.now() - typed < IDLE || dirty()) return true;
     var a = document.activeElement;
     if (
       a &&
-      /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) &&
-      a.type !== 'button' &&
-      a.type !== 'submit'
+      (a.isContentEditable ||
+        (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !/^(button|submit)$/.test(a.type)))
     )
       return true;
-    if (a && a.isContentEditable) return true;
-    var s = getSelection();
-    if (s && !s.isCollapsed && String(s).trim()) return true;
-    return Date.now() - last < IDLE;
+    return !!String(getSelection()).trim();
   }
-
-  function mark(text) {
-    if (!pill) return;
-    pill.title = text;
-    pill.setAttribute('aria-pressed', String(!paused));
-    pill.className = 'live-pill' + (paused ? ' off' : '') + (stale ? ' stale' : '');
-    pill.querySelector('span').textContent = paused ? 'Paused' : stale ? 'New results' : 'Live';
-  }
-
-  function remember() {
+  function reload() {
     var open = [].map.call(document.querySelectorAll('details[id][open]'), function (d) {
       return d.id;
     });
     try {
-      sessionStorage.setItem(
-        'pulse:' + path,
-        JSON.stringify({ open: open, y: scrollY, at: Date.now() }),
-      );
+      sessionStorage.setItem(PLACE, JSON.stringify({ open: open, y: scrollY, at: Date.now() }));
     } catch (e) {}
+    location.reload();
   }
-
+  function loadAgain() {
+    stale = true;
+    if (!inTheMiddle()) return reload();
+    setTimeout(loadAgain, 1000);
+  }
   function restore() {
     try {
-      var s = JSON.parse(sessionStorage.getItem('pulse:' + path) || 'null');
-      sessionStorage.removeItem('pulse:' + path);
+      var s = JSON.parse(sessionStorage.getItem(PLACE) || 'null');
+      sessionStorage.removeItem(PLACE);
       if (!s || Date.now() - s.at > 20000) return;
       s.open.forEach(function (id) {
         var d = document.getElementById(id);
         if (d) d.open = true;
       });
       scrollTo(0, s.y);
+      rest = performance.now() + EVERY; // a page that has to be loaded for every change is not loaded all the time
     } catch (e) {}
   }
 
-  function reload() {
-    remember();
-    location.reload();
-  }
+  // ---- the stream ----
 
-  // bring the page up to date: in place when it can be, by reloading when it cannot
-  function refresh() {
-    if (working) return;
-    if (held || menuOpen()) {
-      // not in the middle of a drag or with a menu open: in a moment
-      clearTimeout(timer);
-      timer = setTimeout(ask, 1000);
-      return;
-    }
-    working = true;
-    fetch(location.pathname + location.search, {
-      credentials: 'same-origin',
-      headers: { accept: 'text/html' },
-    })
-      .then(function (r) {
-        if (!r.ok || r.redirected) throw new Error('not the page');
-        return r.text();
-      })
-      .then(function (html) {
-        var done = false;
-        try {
-          done = updateInPlace(html);
-        } catch (e) {
-          done = false;
-        }
-        working = false;
-        if (done) {
-          stale = false;
-          mark('This page updates by itself when something changes. Select to pause.');
-          return;
-        }
-        // a part the page cannot change by hand: reload, once the person is not in the middle of a field
-        if (!busyForReload()) return reload();
-        stale = true;
-        mark('New results are ready. Select to update the page now.');
-        clearTimeout(timer);
-        timer = setTimeout(function () {
-          refresh();
-        }, 2000);
-      })
-      .catch(function () {
-        working = false;
-        clearTimeout(timer);
-        timer = setTimeout(ask, EVERY * 3);
-      });
-  }
-
-  // Told rather than asking: a stream from the server says the moment something this page shows may have changed, and the page then asks as
-  // below. While it is open the page also asks on its own, but only now and then; without it (an old browser, a server that cannot push, a
-  // proxy that cuts it) it asks every few seconds as before. Only a visible page keeps a stream open, so tabs in the background hold no
-  // connection (a browser allows only a few to one server).
+  // Only a visible page keeps one open: a browser allows only a few connections to one server.
   var stream = null,
     pushing = false,
-    soon = 0;
+    refused = -Infinity;
   function listen() {
-    if (stream || paused || document.hidden || !window.EventSource) return;
-    var es = new EventSource('/ui/events?path=' + encodeURIComponent(path));
+    if (stream || paused || document.hidden || !alive() || !window.EventSource) return;
+    var es = new EventSource('/ui/events?path=' + encodeURIComponent(location.pathname));
     stream = es;
+    // what changed before the server began to listen is found by asking
     es.addEventListener('hello', function () {
       pushing = true;
+      look();
     });
-    es.addEventListener('change', function (e) {
-      var d = {};
-      try {
-        d = JSON.parse(e.data);
-      } catch (x) {}
-      document.dispatchEvent(new CustomEvent('pulse:push', { detail: d }));
-      clearTimeout(soon);
-      soon = setTimeout(ask, 120);
+    es.addEventListener('change', function () {
+      document.dispatchEvent(new CustomEvent('pulse:push'));
+      later(SOON);
     });
     es.onerror = function () {
       pushing = false;
-      // closed for good (the server said it does not push): back to asking every few seconds; otherwise the browser connects again itself
-      if (es.readyState === 2 && stream === es) stream = null;
-      clearTimeout(timer);
-      timer = setTimeout(ask, EVERY);
+      later(EVERY);
+      if (es.readyState !== 2 || stream !== es) return; // the browser connects again by itself
+      stream = null; // the server does not push, or not now
+      refused = performance.now();
     };
   }
   function quiet() {
@@ -436,75 +357,82 @@
     pushing = false;
   }
 
-  function ask() {
-    clearTimeout(timer);
-    timer = setTimeout(ask, pushing ? EVERY * 6 : EVERY);
-    if (paused || document.hidden || working) return;
-    fetch('/ui/pulse?path=' + encodeURIComponent(path), {
-      credentials: 'same-origin',
-      headers: { accept: 'application/json' },
-    })
-      .then(function (r) {
-        if (!r.ok) throw new Error(String(r.status));
-        return r.json();
-      })
-      .then(function (j) {
-        if (j.token === null) {
-          quiet();
-          return clearTimeout(timer); // this page has nothing to watch
-        }
-        listen();
-        if (base === null) {
-          base = j.token;
-          return;
-        }
-        if (j.token === base) return;
-        base = j.token;
-        refresh();
-      })
-      .catch(function () {
-        clearTimeout(timer); // not allowed here, or the server is away: do not keep asking
-        timer = setTimeout(ask, EVERY * 6);
-      });
-  }
+  // ---- the button in the top bar ----
 
-  function button() {
-    var bar = document.getElementById('topbar');
-    if (!bar) return;
+  function mark() {
+    if (!alive() && pill) {
+      pill.remove();
+      pill = null;
+    }
+    if (!pill) return;
+    var is = signedOut
+      ? ['Signed out', 'You are signed out, so this page does not update. Select to sign in.']
+      : stale
+        ? ['New results', 'New results are ready. Select to load them now.']
+        : paused
+          ? ['Paused', 'Automatic refresh is off. Select to turn it on.']
+          : failed > 1
+            ? [
+                'No connection',
+                'The server does not answer. The page shows what it last heard and goes on by itself.',
+              ]
+            : ['Live', 'This page updates by itself when something changes. Select to pause.'];
+    pill.title = is[1];
+    pill.setAttribute('aria-pressed', String(!paused));
+    pill.className = 'live-pill' + (is[0] === 'Paused' ? ' off' : is[0] === 'Live' ? '' : ' stale');
+    pill.querySelector('span').textContent = is[0];
+  }
+  function button(bar) {
     pill = document.createElement('button');
     pill.type = 'button';
     pill.innerHTML = '<i aria-hidden="true"></i><span></span>';
     pill.addEventListener('click', function () {
-      if (stale) return reload();
+      if (stale || signedOut) return reload();
       paused = !paused;
       try {
-        localStorage.setItem(KEY, paused ? '1' : '0');
+        localStorage.setItem(PAUSED, paused ? '1' : '0');
       } catch (e) {}
-      mark(
-        paused
-          ? 'Automatic refresh is off. Select to turn it on.'
-          : 'This page updates by itself when something changes. Select to pause.',
-      );
+      mark();
       if (paused) quiet();
-      else ask();
+      else begin();
     });
     bar.appendChild(pill);
-    mark('This page updates by itself when something changes. Select to pause.');
+    mark();
   }
 
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) quiet();
-    else ask();
-  });
-  addEventListener('pagehide', quiet);
+  // ---- beginning ----
+
+  function begin() {
+    signedOut = false; // perhaps not any more
+    listen();
+    later(stream ? Math.min(2000, EVERY) : 0); // the stream has us ask as soon as it is open
+  }
   window.VantageProbePulse = {
-    refresh: refresh,
+    show: show,
     pushing: function () {
       return pushing;
     },
-  }; // for the tests
+  };
+  if (!alive()) return;
+  if (document.getElementById('topbar')) button(document.getElementById('topbar'));
+  // what was left for later is made up for as soon as the person lets go of it
+  function letGo() {
+    if (!owed || !getSelection().isCollapsed) return;
+    again = true;
+    later(SOON);
+  }
+  document.addEventListener('selectionchange', letGo);
+  document.addEventListener('focusout', letGo);
+  document.addEventListener('pause', letGo, true); // a video that was playing
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) quiet();
+    else begin();
+  });
+  addEventListener('pagehide', quiet);
+  addEventListener('pageshow', function (e) {
+    if (e.persisted) begin();
+  });
   restore();
-  button();
-  baseline();
-  ask();
+  // the other scripts of the page first (this one is deferred, and so are they)
+  document.addEventListener('DOMContentLoaded', begin);
 })();

@@ -69,30 +69,29 @@ export function readEcho(body: unknown): { port: number | null; address: string 
 
 const MODES = ['all', 'pick'];
 
-/** The agents one agent should test: enabled, recently seen, listening, in scope, never itself. Ordered by name; at most 200. */
-export async function peersFor(
-  db: Db,
-  orgId: string,
-  sourceAgent: string,
-  config: Record<string, unknown>,
-): Promise<PeerTarget[]> {
-  const pick = config.peers_mode === 'pick';
-  const ids =
-    pick && Array.isArray(config.peer_ids)
-      ? (config.peer_ids as unknown[]).filter(
-          (x): x is string => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x),
-        )
-      : [];
-  if (pick && !ids.length) return [];
-  const { rows } = await db.query(
+/** The agents of a team that answer echoes now: enabled, seen in the last ten minutes and reachable at an address. Ordered by name. */
+export async function echoAgents(db: Pick<Db, 'query'>, orgId: string): Promise<PeerTarget[]> {
+  const { rows } = await db.query<PeerTarget>(
     `SELECT a.id, a.name, a.echo_port AS port, COALESCE(NULLIF(a.echo_address, ''), a.seen_ip) AS host, o.echo_key AS key
        FROM agents a JOIN orgs o ON o.id = a.org_id
-      WHERE a.org_id = $1 AND a.enabled AND NOT a.system AND a.id <> $2 AND a.echo_port IS NOT NULL AND a.last_seen > now() - interval '10 minutes'
-        AND COALESCE(NULLIF(a.echo_address, ''), a.seen_ip) IS NOT NULL AND ($3::boolean = false OR a.id = ANY($4::uuid[]))
-      ORDER BY a.name LIMIT 200`,
-    [orgId, sourceAgent, pick, ids],
+      WHERE a.org_id = $1 AND a.enabled AND NOT a.system AND a.echo_port IS NOT NULL AND a.last_seen > now() - interval '10 minutes'
+        AND COALESCE(NULLIF(a.echo_address, ''), a.seen_ip) IS NOT NULL
+      ORDER BY a.name`,
+    [orgId],
   );
-  return rows.map((r) => ({ id: r.id, name: r.name, host: r.host, port: r.port, key: r.key }));
+  return rows;
+}
+
+/** Which of them one agent tests: the ones picked for the check, or all of them; never itself; at most 200. */
+export function peersOf(
+  agents: PeerTarget[],
+  sourceAgent: string,
+  config: Record<string, unknown>,
+): PeerTarget[] {
+  const ids: unknown[] = Array.isArray(config.peer_ids) ? config.peer_ids : [];
+  const picked =
+    config.peers_mode === 'pick' ? new Set(ids.map((id) => String(id).toLowerCase())) : null;
+  return agents.filter((a) => a.id !== sourceAgent && (!picked || picked.has(a.id))).slice(0, 200);
 }
 
 const num = (v: unknown, lo: number, hi: number): number | null => {

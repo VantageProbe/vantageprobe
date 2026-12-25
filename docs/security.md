@@ -51,11 +51,26 @@ Everything an agent sends is stored in the team's database. Retention is configu
 The agent runs other people's web pages in Chromium, so the container is built to contain a page that gets out of the browser.
 
 - **It runs as an ordinary user** (`pwuser`, uid 1001), not root, and the image has no setuid programs left.
-- **One capability.** The agent program carries `cap_net_raw` as a file capability, permitted but not effective; the agent turns it on for itself when it starts and nothing it starts inherits it. Start the container with `--cap-drop ALL --cap-add NET_RAW`. Dropping `NET_RAW` too is allowed: the agent still starts, ping and traceroute checks fail, and `agent doctor` says why. Because the program has a file capability, the kernel marks the agent's process as not dumpable, so the browser and the tests cannot read its memory or its environment (where `AGENT_TOKEN` lives) through `/proc`.
+- **One capability.** The agent program carries `cap_net_raw` as a file capability, permitted but not effective; the agent turns it on for itself when it starts and nothing it starts inherits it. Start the container with `--cap-drop ALL --cap-add NET_RAW`. Dropping `NET_RAW` too is allowed: the agent still starts, ping and traceroute checks fail, and `agent doctor` says why. The agent marks its own process as not dumpable, so a program of the same user cannot read its memory or its environment through `/proc`. That does not cover a container's init (`docker run --init`), which carries the same environment; test isolation, below, does.
 - **Chromium keeps its sandbox.** Chromium's sandbox uses user namespaces, which Docker's default seccomp profile refuses. `deploy/agent-seccomp.json` is Docker's default profile with `clone`, `unshare` and `chroot` allowed and nothing else changed; the control plane serves it at `/install/agent-seccomp.json`. Run the container with `--security-opt seccomp=<that file>`. The agent checks at start whether the sandbox can run and logs `browser sandbox: on` or `browser sandbox: OFF` with the reason; the Agents page and `agent doctor` show it too. `BROWSER_SANDBOX=on` refuses to fall back, `off` turns it off.
 - **No shared IPC with the host.** `--shm-size 1g` gives Chrome its shared memory instead of `--ipc=host`.
 - Hosts that forbid unprivileged user namespaces (Ubuntu 24.04's AppArmor setting `kernel.apparmor_restrict_unprivileged_userns=1`) keep the sandbox off; the agent names that as the reason.
 - Tracing from the host's network namespace (`TRACE_NETNS=host`, see [Agents](agents.md)) needs `nsenter` with `SYS_ADMIN` and `SYS_PTRACE`, run as root (`--user 0`), which gives those protections up; use the host network instead.
+
+### One browser test from another
+
+A browser test is code: the spec, and every npm package it uses. All tests on an agent run as the same user, so each one runs in a jail made with Landlock, the Linux kernel's own way for a program to give up access. It needs no privilege and no container setting; the profile above and Docker's default both allow it.
+
+- **It can write** only its results folder, a home and a temporary folder of its own (deleted afterwards), and `/dev/shm`. It cannot change the tests folder or `node_modules`, so it cannot leave code there for the next test.
+- **It cannot read** the spool, other runs' folders, `/run/secrets`, the file `AGENT_TOKEN_FILE` names, the cloud credential files the agent uses, or `.git` in the tests folder.
+- **It cannot inspect** any process outside its own run: not the agent, the container's init or another test. From Linux 6.12 it cannot signal them either.
+- **Recording in the app** runs in the same jail.
+
+It needs Linux 5.13 or later with Landlock on. Where it cannot be used, tests still run and the agent's log, the Agents page and `agent doctor` say so; set `TEST_ISOLATION=on` to refuse browser tests instead. On macOS and Windows there is no jail.
+
+What it does not do: tests share the agent's network, so a test can reach what the agent can reach. `/dev/shm` is shared. Before Linux 6.2 a test can empty a file it cannot write. `npm ci` runs outside the jail, with the install scripts of the packages your tests list, so review what goes into `package.json`.
+
+A test that writes in its own folder (a saved sign-in, a download) now fails with `EACCES`: write to `testInfo.outputPath()` or `os.tmpdir()`.
 
 ## Supply chain
 
@@ -74,6 +89,7 @@ The agent runs other people's web pages in Chromium, so the container is built t
 | Tampering with the audit trail | Hash-chained events with an integrity check; keep the chain head elsewhere to detect removal of recent events |
 | Credentials in results or logs | Redaction of credentials in API steps, results and audit events |
 | A web page escapes the browser on an agent | Chromium's own sandbox, then an unprivileged user with one capability, no setuid programs, and an agent process the page cannot read |
+| A browser test, or a package it uses, goes after other tests or the agent's token | Each run is in a Landlock jail: the tests folder is read-only, the spool and credential files are hidden, and processes outside the run cannot be inspected |
 | A poisoned update | Updates are verified against the signed checksum list and proven to run before they replace the program |
 
 ## Hardening for a deployment

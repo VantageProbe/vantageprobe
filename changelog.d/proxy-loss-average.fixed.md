@@ -1,0 +1,1 @@
+**Packet loss to the proxy is averaged over all runs.** Runs without any loss were left out, so one bad run in a hundred read as 10 % instead of 0.1 % on the chart, in Explore and in the Prometheus metrics.

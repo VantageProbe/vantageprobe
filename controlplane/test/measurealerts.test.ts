@@ -1,6 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, VIEWER, addCheckVia, enc, form, makeApp, type TestCtx } from './helpers';
+import { ADMIN, VIEWER, addCheckVia, done, enc, form, makeApp, type TestCtx } from './helpers';
 import { sha256 } from '../src/auth';
 import {
   breaches,
@@ -43,9 +43,11 @@ describe('alerts on a measure or a network', () => {
       )
       .then(() => `ma-${n}`);
   const tick = () =>
-    measureAlertTick(
-      { db: ctx.db, cfg: ctx.cfg, fetch: fetchStub },
-      new Date(Date.now() + ++clock * 60_000),
+    done(
+      measureAlertTick(
+        { db: ctx.db, cfg: ctx.cfg, fetch: fetchStub },
+        new Date(Date.now() + ++clock * 60_000),
+      ),
     );
   let clock = 0;
 

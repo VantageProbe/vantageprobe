@@ -4,7 +4,7 @@ import { overBudgetNote, qualityBody, qualityOf, type Quality } from './qualityv
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { runError } from './failurereason';
 import type { User } from './auth';
-import { networkCards } from './pages.network';
+import { networkCards, whyNoPath } from './pages.network';
 import { detailsCard } from './pages.checkdetail';
 import { resultData } from './pages.resultdata';
 import { badge, fmtMs, html, layout, p95Of, raw, traceLink, when } from './views';
@@ -22,6 +22,7 @@ import type { Score } from './experience';
 import {
   errorsCard,
   evidenceCard,
+  pathTime,
   perfCard,
   runsTable,
   type RoutesSeen,
@@ -164,7 +165,7 @@ export function runDetailPage(
 
     ${d.visual?.length ? html`<h2>Visual comparison</h2>${visualCard(d.visual, r, can(u, 'checks.edit'))}` : ''}
 
-    ${r.suite === 'browser' && r.check_id ? html`<h2>Transaction</h2><div class="txview" data-check="${r.check_id}" data-uid="${r.uid}" data-extras="off"><noscript>${waterfallCard(d, r)}</noscript></div>` : waterfallCard(d, r)}
+    ${waterfallCard(d, r)}
 
     ${evidenceCard(d, r)}
 
@@ -190,10 +191,13 @@ export function evidenceMarkdown(d: { run: RunRow; hops: HopRow[]; publicUrl: st
     ...(d.publicUrl ? [`- Details: ${d.publicUrl}/runs/${r.uid}`] : []),
     '',
   ];
+  if (!d.hops.length && whyNoPath(r)) lines.push('## Traceroute', '', whyNoPath(r));
   if (d.hops.length) {
+    const at = pathTime(r);
     lines.push(
       '## Traceroute',
       '',
+      ...(at ? [`Measured (UTC): ${at.toISOString()}`, ''] : []),
       '| Hop | IP | Owner (ASN) | Reverse DNS | Loss | Avg ms | Best ms | Worst ms | Verdict |',
       '|---:|---|---|---|---:|---:|---:|---:|---|',
     );

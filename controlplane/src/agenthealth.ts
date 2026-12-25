@@ -23,6 +23,9 @@ export interface AgentHealth {
     root: boolean | null;
     browser_sandbox: boolean | null;
     sandbox_note: string | null;
+    /** Whether each browser test is kept apart from the others and from the agent's own files, and why not. Null from an agent that does not say. */
+    test_isolation: boolean | null;
+    test_isolation_note: string | null;
   } | null;
 }
 export interface Warning {
@@ -69,13 +72,13 @@ function parseIsolation(raw: unknown): AgentHealth['isolation'] {
   const i = raw as Record<string, unknown> | null | undefined;
   if (!i || typeof i !== 'object' || Array.isArray(i)) return null;
   const bool = (v: unknown) => (typeof v === 'boolean' ? v : null);
+  const note = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 300) : null);
   return {
     root: bool(i.root),
     browser_sandbox: bool(i.browser_sandbox),
-    sandbox_note:
-      typeof i.sandbox_note === 'string' && i.sandbox_note.trim()
-        ? i.sandbox_note.trim().slice(0, 300)
-        : null,
+    sandbox_note: note(i.sandbox_note),
+    test_isolation: bool(i.test_isolation),
+    test_isolation_note: note(i.test_isolation_note),
   };
 }
 
@@ -191,6 +194,12 @@ export function agentWarnings(i: WarnInput): Warning[] {
       level: 'warn',
       title: 'Browser runs without its sandbox',
       text: `Chromium runs here without its own sandbox${h.isolation.sandbox_note ? ` (${h.isolation.sandbox_note})` : ''}, so a page that breaks out of the browser reaches the agent and its token. Run the agent container as shown on Add agent: an ordinary user, --cap-drop ALL --cap-add NET_RAW and the agent's seccomp profile. See Security in the documentation.`,
+    });
+  if (h.isolation?.test_isolation === false && h.tools.browser !== false)
+    out.push({
+      level: 'warn',
+      title: 'Browser tests are not kept apart',
+      text: `Browser tests here are not isolated from each other${h.isolation.test_isolation_note ? ` (${h.isolation.test_isolation_note})` : ''}, so one test can change what the next one runs, and read the agent's token. Use a host with Linux 5.13 or later and Landlock on. See Security in the documentation.`,
     });
   if (i.browserWanted && !i.browserRuns)
     out.push({

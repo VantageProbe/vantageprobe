@@ -17,10 +17,8 @@ import { skippedPartitionDrops } from './partitions';
 export interface Runtime {
   leader?: () => boolean;
   otlp?: OtlpExporter;
-  /** 1 while this replica's job NOTIFY listener is connected. */
-  wakeLive?: () => boolean;
-  /** 1 while this replica's page-change NOTIFY listener is connected. */
-  changesLive?: () => boolean;
+  /** Whether notifications from Postgres arrive at this replica (see listener.ts). */
+  listening?: () => boolean;
 }
 export const runtime: Runtime = {};
 
@@ -90,8 +88,8 @@ export async function readiness(
     database,
     evidence,
     listeners: {
-      jobs: runtime.wakeLive?.() ?? false,
-      changes: runtime.changesLive?.() ?? false,
+      jobs: runtime.listening?.() ?? false,
+      changes: runtime.listening?.() ?? false,
     },
   };
 }
@@ -105,11 +103,11 @@ export async function selfMetrics(db: Db, cfg: Config): Promise<string> {
   ]);
   g(
     'vantageprobe_notify_listener_up',
-    '1 if this replica is listening for Postgres NOTIFY on the channel (jobs = agent wake-ups, changes = live UI updates).',
+    '1 while notifications from Postgres are known to arrive at this replica (jobs = agent wake-ups, changes = live UI updates).',
     'gauge',
     [
-      `vantageprobe_notify_listener_up{channel="jobs"} ${runtime.wakeLive?.() ? 1 : 0}`,
-      `vantageprobe_notify_listener_up{channel="changes"} ${runtime.changesLive?.() ? 1 : 0}`,
+      `vantageprobe_notify_listener_up{channel="jobs"} ${runtime.listening?.() ? 1 : 0}`,
+      `vantageprobe_notify_listener_up{channel="changes"} ${runtime.listening?.() ? 1 : 0}`,
     ],
   );
   g(

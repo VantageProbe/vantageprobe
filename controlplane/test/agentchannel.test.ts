@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import WebSocket from 'ws';
+import { Listener } from '../src/listener';
 import { JobWake } from '../src/wake';
 import {
   CHANNEL_PATH,
@@ -13,7 +14,7 @@ import {
   slugOfTestsDir,
 } from '../src/agentchannel';
 import { cancelRuns } from '../src/dispatch';
-import { ADMIN, AGENT_AUTH, TEST_DB, addCheckVia, makeApp, type TestCtx } from './helpers';
+import { ADMIN, AGENT_AUTH, TEST_DB, addCheckVia, makeApp, type TestCtx, up } from './helpers';
 
 // a 1x1 JPEG
 const JPEG = Buffer.from(
@@ -68,7 +69,7 @@ describe('agent channel: message formats', () => {
 
 describe('agent channel', () => {
   let ctx: TestCtx;
-  let wake: JobWake;
+  const line = new Listener(TEST_DB);
   let url: string;
   let checkId: string;
   let agentId: string;
@@ -88,10 +89,8 @@ describe('agent channel', () => {
     });
 
   before(async () => {
-    wake = new JobWake(TEST_DB);
-    wake.start();
-    assert.ok(await until(() => wake.live), 'the listener connected');
-    ctx = await makeApp({}, undefined, undefined, { wake });
+    ctx = await makeApp({}, undefined, undefined, { wake: new JobWake(line) });
+    await up(line);
     await ctx.app.listen({ port: 0, host: '127.0.0.1' });
     url = `ws://127.0.0.1:${(ctx.app.server.address() as AddressInfo).port}${CHANNEL_PATH}`;
     await addCheckVia(ctx, {
@@ -109,7 +108,7 @@ describe('agent channel', () => {
   });
   after(async () => {
     for (const ws of open) ws.terminate();
-    wake.stop();
+    line.stop();
     await ctx.close();
   });
 

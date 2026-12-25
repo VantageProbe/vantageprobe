@@ -1,4 +1,5 @@
 import { rotateSecrets } from './secrets';
+import { settled } from './background';
 import { startLeader } from './leader';
 import { startAuditStream } from './audit';
 import { objectClient } from './evidence';
@@ -7,6 +8,7 @@ import { connect, detectRls, migrate, provisionRuntimeRole, type Db } from './db
 import { buildApp } from './app';
 import { makeMailer } from './mailer';
 import { startLoops } from './scheduler';
+import { Listener } from './listener';
 import { JobWake } from './wake';
 import { ChangeHub } from './changehub';
 import { otlpFromEnv } from './otlp';
@@ -273,10 +275,14 @@ async function main() {
     otlp.start();
     console.log('exporting results to the OpenTelemetry collector');
   }
-  const wake = new JobWake(cfg.databaseUrl, (m) => console.log(m));
-  wake.start();
-  const changes = new ChangeHub(cfg.databaseUrl, (m) => console.log(m));
-  changes.start();
+  const line = new Listener(cfg.databaseUrl, {
+    log: (m) => console.log(m),
+    send: (channel, payload) =>
+      asSystem(() => db.query('SELECT pg_notify($1, $2)', [channel, payload])),
+  });
+  const wake = new JobWake(line);
+  const changes = new ChangeHub(line);
+  line.start();
   const deps = { db, cfg, dns: systemDns, mail: makeMailer(cfg), otlp, wake, changes };
   const app = buildApp(deps, { level: process.env.LOG_LEVEL ?? 'info' });
   const leader = startLeader(db, {
@@ -288,24 +294,34 @@ async function main() {
       ),
   });
   runtime.leader = () => leader.isLeader();
-  runtime.wakeLive = () => wake.live;
-  runtime.changesLive = () => changes.live;
+  runtime.listening = () => line.live;
   const stopLoops = startLoops(db, cfg, leader, deps);
   const stopStream = startAuditStream(db, cfg, () => leader.isLeader());
   if (cfg.auditStreamUrl) console.log('streaming audit events to the receiver in AUDIT_STREAM_URL');
   const stop = () => {
     stopLoops();
     stopStream();
-    wake.stop();
-    changes.stop();
+    line.stop();
     void leader.stop();
   };
   await app.listen({ port: cfg.port, host: '0.0.0.0' });
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     stop();
-    await otlp?.stop();
-    await app.close();
-    await db.end();
+    const finish = async () => {
+      await app.close();
+      await settled();
+      await otlp?.stop();
+      await db.end();
+    };
+    // What is being answered and the alert notices on their way out get a moment, less than Docker gives before it kills (10 s). A result
+    // that does not make it is sent again by its agent, a notice by the next server.
+    await Promise.race([
+      finish().catch((e: Error) => console.error('while stopping:', e.message)),
+      new Promise((r) => setTimeout(r, 8000)),
+    ]);
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);

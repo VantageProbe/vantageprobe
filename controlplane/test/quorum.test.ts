@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN, addCheckVia, enc, form, makeApp, type TestCtx } from './helpers';
-import { evaluateAlerts, type FetchLike } from '../src/alerts';
+import { ADMIN, addCheckVia, enc, form, lookAtRules, makeApp, type TestCtx } from './helpers';
+import type { FetchLike } from '../src/destinations';
 import { sha256 } from '../src/auth';
 
 describe('alert rules that need several locations to agree', () => {
@@ -38,12 +38,7 @@ describe('alert rules that need several locations to agree', () => {
       `INSERT INTO runs (uid, run_id, ts, check_id, agent_uuid, agent_id, test_id, status, duration_ms) VALUES ($1,$1,now(),$2,$3,$4,'site',$5,100)`,
       [uid, checkId, a.id, a.name, status],
     );
-    return evaluateAlerts(
-      ctx.db,
-      ctx.cfg,
-      { checkId, checkSlug: 'site', agentId: a.id, agentName: a.name, runUid: uid },
-      fetchFn,
-    );
+    await lookAtRules({ db: ctx.db, cfg: ctx.cfg, fetch: fetchFn }, checkId, a.id);
   };
   before(async () => {
     ctx = await makeApp({ publicUrl: 'https://cp.test' });
@@ -91,7 +86,7 @@ describe('alert rules that need several locations to agree', () => {
     assert.equal(hits[0].state, 'firing');
     assert.match(
       hits[0].message,
-      /^\[FIRING\] Site down in two places: Site from 2 of 3 locations \((?:dallas, raleigh|raleigh, dallas)\) \(1 consecutive failure\(s\), seen by at least 2 locations\)/,
+      /^\[FIRING\] Site down in two places: Site from 2 of 3 locations \(dallas, raleigh\): failed\. https:/,
     );
     const st = (
       await ctx.db.query(
@@ -119,7 +114,10 @@ describe('alert rules that need several locations to agree', () => {
     await report(agents[1], 'passed');
     assert.equal(hits.length, 2);
     assert.equal(hits[1].state, 'ok');
-    assert.match(hits[1].message, /^\[RESOLVED\].* from 1 of 3 location/);
+    assert.match(
+      hits[1].message,
+      /^\[RESOLVED\] Site down in two places: Site: only 1 of 3 locations still sees it \(singapore\)\. It lasted \d+ s\. https:/,
+    );
     assert.equal(
       (await ctx.db.query(`SELECT state FROM alert_state WHERE check_id = $1`, [checkId])).rows[0]
         .state,

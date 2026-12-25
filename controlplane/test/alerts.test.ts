@@ -209,7 +209,7 @@ describe('alerts', () => {
     await runCheck(ctx, 'path', { data: { hops, mtu: { bytes: 1300, probes: 12, silent: true } } });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].body.state, 'firing');
-    assert.match(String(calls[0].body.message), /path MTU below 1400 bytes for 1 run/);
+    assert.match(String(calls[0].body.message), /path MTU below 1400 bytes \(now 1300 bytes\)\./);
     await runCheck(ctx, 'path', { data: { hops, mtu: { bytes: 1500, probes: 2 } } });
     assert.equal(calls.filter((c) => c.body.state === 'ok').length, 1);
   });

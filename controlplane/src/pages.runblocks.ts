@@ -2,10 +2,10 @@ import type { FailureStory } from './explain';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { parseMtu, parseMultipath } from './netpath';
 import { shortOwner } from './ownername';
-import { pathBlock, pathStrip } from './pathview';
+import { spanText } from './spantext';
+import { pathBlock } from './pathview';
 import type { HopRow as PathHopRow } from './pathspec';
 import {
-  ago,
   badge,
   esc,
   fmtBytes,
@@ -15,6 +15,7 @@ import {
   html,
   raw,
   type Raw,
+  timeAgo,
   when,
 } from './views';
 import type { RouteSummary } from './routehistory';
@@ -57,18 +58,61 @@ export type SelRun = {
   files: { shots: string[]; videos: string[]; traces: string[] };
   /** What this agent usually sees for each step (see usualSteps), when there is enough history to say. */
   usual?: Record<string, number>;
+  /** For a browser check: the runs of the same agent right before and right after this one (see besideRun). */
+  beside?: { prev: string | null; next: string | null };
 };
 
-/** What the check page does in the browser besides what its own scripts do: switches the tabs, hides and shows the series a chart legend toggles, and keeps the address's section when the agent is changed. */
-export const PAGE_SCRIPT = `(function(){var d=document;d.documentElement.classList.add('js');var tabs=d.querySelectorAll('[data-tab]'),panels=d.querySelectorAll('[data-panel]');
-function show(n){tabs.forEach(function(t){var on=t.dataset.tab===n;t.classList.toggle('on',on);t.setAttribute('aria-selected',on)});panels.forEach(function(p){p.classList.toggle('on',p.dataset.panel===n)});try{history.replaceState(null,'','#'+n)}catch(e){}window.dispatchEvent(new Event('resize'))}
-window.showTab=show;tabs.forEach(function(t){t.addEventListener('click',function(){show(t.dataset.tab)})});
-function known(n){return n&&d.querySelector('[data-panel="'+n+'"]')}
-var h=location.hash.slice(1);if(h==='transaction'||h==='chart')h='performance';var tb=d.querySelector('.tabbar');if(tb)show(known(h)?h:tb.dataset.def||'performance');
-addEventListener('hashchange',function(){var n=location.hash.slice(1);if(known(n))show(n)});
-d.querySelectorAll('[data-toggle]').forEach(function(b){b.addEventListener('click',function(){var off=b.classList.toggle('off');d.querySelectorAll('[data-series="'+b.dataset.toggle+'"]').forEach(function(e){e.style.display=off?'none':''})})});
-var KEY='vantageprobe-agent-switch';try{var sv=JSON.parse(sessionStorage.getItem(KEY)||'null');sessionStorage.removeItem(KEY);if(sv&&sv.p===location.pathname&&Date.now()-sv.t<15000)addEventListener('load',function(){scrollTo(0,sv.y)})}catch(e){}
-d.querySelectorAll('a[data-keephash]').forEach(function(a){a.addEventListener('click',function(e){if(e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();var u=new URL(a.getAttribute('href'),location.href),here=new URLSearchParams(location.search);['range','from','to'].forEach(function(k){if(here.get(k))u.searchParams.set(k,here.get(k))});try{sessionStorage.setItem(KEY,JSON.stringify({p:location.pathname,y:scrollY,t:Date.now()}))}catch(x){}location.href=u.pathname+u.search+location.hash})})})();`;
+/**
+ * What the check page does in the browser before it is first painted (without the class `js` every panel shows): it opens the tab the address
+ * names. After that it switches the tabs, hides and shows the series a chart legend toggles, and keeps the period, the section and the place on
+ * the page when the agent is changed. It listens on the document, so what a live update puts in works like the rest.
+ */
+export const PAGE_SCRIPT = `(function () {
+  var d = document, KEY = 'vantageprobe-agent-switch', open = '';
+  function all(what, work) { d.querySelectorAll(what).forEach(work) }
+  function known(name) { return name && d.querySelector('[data-panel="' + name + '"]') }
+  function paint() {
+    all('[data-tab]', function (t) {
+      var on = t.dataset.tab === open;
+      t.classList.toggle('on', on);
+      t.setAttribute('aria-selected', on);
+    });
+    all('[data-panel]', function (p) { p.classList.toggle('on', p.dataset.panel === open) });
+    all('[data-toggle]', function (b) {
+      all('[data-series="' + b.dataset.toggle + '"]', function (e) { e.style.display = b.classList.contains('off') ? 'none' : '' });
+    });
+  }
+  function show(name) {
+    open = name;
+    paint();
+    history.replaceState(history.state, '', '#' + name);
+    dispatchEvent(new Event('resize'));
+  }
+  window.showTab = show;
+  d.documentElement.classList.add('js');
+  var bar = d.querySelector('.tabbar'), asked = location.hash.slice(1);
+  if (asked === 'transaction' || asked === 'chart') asked = 'performance';
+  if (bar) show(known(asked) ? asked : bar.dataset.def);
+  addEventListener('hashchange', function () { if (known(location.hash.slice(1))) show(location.hash.slice(1)) });
+  d.addEventListener('pulse:updated', paint);
+  d.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-tab], [data-toggle], a[data-keephash]');
+    if (!t || e.defaultPrevented) return;
+    if (t.dataset.tab) return show(t.dataset.tab);
+    if (t.dataset.toggle) { t.classList.toggle('off'); return paint() }
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    var u = new URL(t.href), here = new URLSearchParams(location.search);
+    ['range', 'from', 'to'].forEach(function (k) { if (here.get(k)) u.searchParams.set(k, here.get(k)) });
+    try { sessionStorage.setItem(KEY, JSON.stringify({ p: location.pathname, y: scrollY, t: Date.now() })) } catch (x) {}
+    location.href = u.pathname + u.search + location.hash;
+  });
+  try {
+    var saved = JSON.parse(sessionStorage.getItem(KEY));
+    sessionStorage.removeItem(KEY);
+    if (saved && saved.p === location.pathname && Date.now() - saved.t < 15000) addEventListener('load', function () { scrollTo(0, saved.y) });
+  } catch (x) {}
+})()`;
 
 /** A run as the lists show it: when, which test, which agent, how it went. */
 export type RunListRow = Pick<
@@ -202,7 +246,20 @@ export type RunBits = {
 
 /** Says which run a card is about: when it ran, from which agent, and how long ago, so a path or a number is never undated. */
 export const measuredAt = (r: Pick<RunRow, 'ts' | 'agent_id'>) =>
-  html`<p class="mut path-when">Measured <b>${when(r.ts)}</b> (${ago((Date.now() - new Date(r.ts).getTime()) / 1000)})${r.agent_id ? html` from <b>${r.agent_id}</b>` : ''}.</p>`;
+  html`<p class="mut path-when">Measured <b>${when(r.ts)}</b> (${timeAgo(r.ts)})${r.agent_id ? html` from <b>${r.agent_id}</b>` : ''}.</p>`;
+
+/**
+ * When the network path of a run was measured, if not while the check ran. An agent uses a path it knows for some minutes, for every run to the
+ * same place, and after a failure it measures the path once more.
+ */
+export const pathTime = (r: Pick<RunRow, 'ts' | 'extra'>): Date | null => {
+  const at = Date.parse(String(r.extra?.data?.path_measured_at ?? ''));
+  return Number.isNaN(at) ? null : new Date(at);
+};
+const pathMeasured = (r: Pick<RunRow, 'ts' | 'agent_id'>, at: Date) => {
+  const apart = at.getTime() - new Date(r.ts).getTime();
+  return html`<p class="mut path-when">Measured <b>${when(at)}</b>, ${spanText(Math.abs(apart))} ${apart < 0 ? 'before' : 'after'} the run began${r.agent_id ? html`, from <b>${r.agent_id}</b>` : ''}.</p>`;
+};
 
 /** Said once, under the network path: an agent in a container starts its paths at the container, not at the host. */
 export const containerNote = (network?: string | null) =>
@@ -386,23 +443,12 @@ export const pathSection = (o: {
   network?: string | null;
   /** Leave out "Measured … from …" when the card above already said it. */
   dated?: boolean;
+  /** When the path was measured, if not while the check ran (see pathTime). This is always said. */
+  at?: Date | null;
   /** One run was picked: the graph draws that run's own path, not the routes of the recent runs merged (those are listed under it). */
   own?: boolean;
 }) =>
-  html`<h2>${o.title}</h2>${o.dated === false ? '' : measuredAt(o.r)}${o.own ? html`<p class="mut small" style="margin:-4px 0 8px">The path of this run alone. The routes the recent runs took are listed below.</p>` : ''}${containerNote(o.network)}<div class="card">${pathBlock(o.hops as PathHopRow[], o.r.agent_id ?? '', o.dest, o.multipath, o.mtu, o.own ? null : o.routes, o.r.status === 'passed')}<details class="adv hoptable"><summary>Hop by hop, with owner and reverse DNS</summary>${hopTable(o.hops)}</details></div>${routesCard(o.routes, o.routesKind)}`;
-
-/** The network of one run on a line, for the run view of every kind of check; nothing when the run has no path. */
-export const networkStrip = (hops: PathHops, r: RunRow): Raw | '' =>
-  hops.length
-    ? pathStrip(
-        hops as PathHopRow[],
-        r.agent_id ?? '',
-        destinationOf(r),
-        parseMultipath((r.extra as { data?: { multipath?: unknown } } | null)?.data?.multipath),
-        parseMtu((r.extra as { data?: { mtu?: unknown } } | null)?.data?.mtu),
-        r.status === 'passed',
-      )
-    : '';
+  html`<h2>${o.title}</h2>${o.at ? pathMeasured(o.r, o.at) : o.dated === false ? '' : measuredAt(o.r)}${o.own ? html`<p class="mut small" style="margin:-4px 0 8px">The path of this run alone. The routes the recent runs took are listed below.</p>` : ''}${containerNote(o.network)}<div class="card">${pathBlock(o.hops as PathHopRow[], o.r.agent_id ?? '', o.dest, o.multipath, o.mtu, o.own ? null : o.routes, o.r.status === 'passed')}<details class="adv hoptable"><summary>Hop by hop, with owner and reverse DNS</summary>${hopTable(o.hops)}</details></div>${routesCard(o.routes, o.routesKind)}`;
 
 export const hopsCard = (d: RunBits, r: RunRow, own = false, dated = true) =>
   d.hops.length
@@ -420,6 +466,7 @@ export const hopsCard = (d: RunBits, r: RunRow, own = false, dated = true) =>
         network: d.routes?.network,
         own,
         dated,
+        at: pathTime(r),
       })
     : '';
 

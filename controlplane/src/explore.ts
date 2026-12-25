@@ -1,4 +1,5 @@
 import type { Db } from './db';
+import { HOPS, JITTER, LOSS, PROXY_LATENCY, PROXY_LOSS } from './netnumbers';
 import { sketchQuantile } from './storage';
 
 /**
@@ -41,10 +42,6 @@ export interface Measure {
 }
 
 const passedOnly = (e: string) => `(CASE WHEN r.status = 'passed' THEN ${e} END)`;
-const jnum = (...p: string[]) =>
-  `(CASE WHEN jsonb_typeof(r.extra #> '{data,${p.join(',')}}') = 'number' THEN (r.extra #>> '{data,${p.join(',')}}')::float8 END)`;
-const proxied = (e: string) =>
-  `(CASE WHEN r.extra #> '{data,proxy,used}' = 'true'::jsonb THEN ${e} END)`;
 const phase = (s: string) =>
   passedOnly(`(SELECT st.ms FROM run_steps st WHERE st.run_uid = r.uid AND st.step = '${s}')`);
 const vital = (col: string) =>
@@ -127,35 +124,35 @@ export const MEASURES: Record<string, Measure> = {
     unit: 'pct',
     source: 'runs',
     kind: 'value',
-    expr: 'r.dest_loss_pct',
+    expr: LOSS,
   },
   'net:jitter': {
     label: 'Jitter on the path',
     unit: 'ms',
     source: 'runs',
     kind: 'value',
-    expr: jnum('jitter_ms'),
+    expr: JITTER,
   },
   'net:hops': {
     label: 'Hops to the destination',
     unit: 'count',
     source: 'runs',
     kind: 'value',
-    expr: jnum('hop_count'),
+    expr: HOPS,
   },
   'proxy:latency': {
     label: 'Latency to the proxy',
     unit: 'ms',
     source: 'runs',
     kind: 'value',
-    expr: proxied(jnum('proxy', 'avg_ms')),
+    expr: PROXY_LATENCY,
   },
   'proxy:loss': {
     label: 'Packet loss to the proxy',
     unit: 'pct',
     source: 'runs',
     kind: 'value',
-    expr: proxied(jnum('proxy', 'loss_pct')),
+    expr: PROXY_LOSS,
   },
   'vital:lcp': {
     label: 'Largest Contentful Paint (checks)',

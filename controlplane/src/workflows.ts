@@ -1,7 +1,9 @@
 import vm from 'node:vm';
-import type { Db } from './db';
-import type { Config } from './config';
-import type { Mailer } from './mailer';
+import type { Sender } from './alertoutbox';
+import { inBackground } from './background';
+import { jsonText } from './bulk';
+import { Coalescer } from './coalesce';
+import { asTeam, type Db } from './db';
 import { deliver, type AlertEvent, type Channel } from './notify';
 import { checkDestination, outboundFetch } from './destinations';
 import { ask, redact } from './ai';
@@ -68,13 +70,6 @@ export type WfFetch = (
   url: string,
   init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
-
-export interface WfDeps {
-  db: Db;
-  cfg: Config;
-  fetch?: WfFetch;
-  mail?: Mailer;
-}
 
 export const LIMITS = {
   nodes: 40,
@@ -304,7 +299,7 @@ export function modelOutputInHost(urlTemplate: string, fields: Fields): string |
 }
 
 async function request(
-  deps: WfDeps,
+  deps: Sender,
   node: WfNode,
   fields: Fields,
   dry: boolean,
@@ -378,7 +373,7 @@ async function request(
       out: {},
       result: { status: 'error', detail, error: dest.reason ?? 'that destination is not allowed' },
     };
-  const f = deps.fetch ?? (outboundFetch as unknown as WfFetch);
+  const f = (deps.fetch ?? outboundFetch) as unknown as WfFetch;
   const tries = 1 + Math.min(LIMITS.retries, Math.max(0, Number(c.retries ?? 1)));
   let last = '';
   for (let i = 0; i < tries; i++) {
@@ -478,7 +473,7 @@ export function compare(op: string, left: string, right: string): boolean {
 }
 
 async function step(
-  deps: WfDeps,
+  deps: Sender,
   node: WfNode,
   run: RunRow,
   dry: boolean,
@@ -580,14 +575,7 @@ async function step(
       fields: { ...fields, message },
     };
     const ch: Channel = { ...(rows[0] as Omit<Channel, 'org_id'>), org_id: run.org_id };
-    const r = await deliver(
-      deps.db,
-      deps.cfg,
-      (deps.fetch ?? outboundFetch) as never,
-      deps.mail,
-      ch,
-      ev,
-    );
+    const r = await deliver(deps.db, deps.cfg, deps.fetch ?? outboundFetch, deps.mail, ch, ev);
     return done(r.delivered ? 'ok' : 'error', {
       status: r.delivered ? 'ok' : 'error',
       detail: { message },
@@ -607,12 +595,15 @@ const next = (g: Graph, node: WfNode, branch: string): string[] =>
     .filter((e) => e.from === node.id && (e.branch ?? defaultBranch(node.type)) === branch)
     .map((e) => e.to);
 
+/** A run that is going pushes its `resume_at` this far ahead with every step. When it is past, whoever was running it has stopped. */
+const ALIVE = "interval '10 minutes'";
+
 /**
  * Runs a workflow from where it is (the start, or after a wait) until it ends or reaches a wait. A step that fails sends the run down its
  * "error" connection if it has one; a run in which a step failed and nothing handled it is recorded as failed.
  */
 export async function execute(
-  deps: WfDeps,
+  deps: Sender,
   runId: string,
   opts: { dry?: boolean } = {},
 ): Promise<void> {
@@ -629,6 +620,11 @@ export async function execute(
   let queue = [...run.queue];
   let failedUnhandled = false;
   let guard = run.steps.length;
+  const keep = (set: string, more: unknown[] = []) =>
+    db.query(
+      `UPDATE workflow_runs SET queue = $2, context = $3, steps = $4, ${set} WHERE id = $1`,
+      [run.id, JSON.stringify(queue), jsonText(run.context), jsonText(run.steps), ...more],
+    );
   while (queue.length) {
     const id = queue.shift()!;
     const node = g.nodes.find((n) => n.id === id);
@@ -656,32 +652,18 @@ export async function execute(
         ? [...next(g, node, 'yes'), ...next(g, node, 'no')]
         : next(g, node, branch);
     if (result.status === 'error' && !to.length) failedUnhandled = true;
+    queue.push(...to);
     if (wait) {
-      queue.push(...to);
       // a wait that stops at recovery is remembered on the run, and checked when it resumes
-      await db.query(
-        `UPDATE workflow_runs SET status = 'waiting', resume_at = now() + make_interval(secs => $2), queue = $3, context = $4, steps = $5 WHERE id = $1`,
-        [
-          run.id,
-          wait,
-          JSON.stringify(queue),
-          JSON.stringify({ ...run.context, _stop: node.config.stop_if_recovered ? '1' : '' }),
-          JSON.stringify(run.steps),
-        ],
-      );
+      run.context = { ...run.context, _stop: node.config.stop_if_recovered ? '1' : '' };
+      await keep(`status = 'waiting', resume_at = now() + make_interval(secs => $5)`, [wait]);
       return;
     }
-    queue.push(...to);
+    if (queue.length) await keep(`resume_at = now() + ${ALIVE}`);
   }
-  await db.query(
-    `UPDATE workflow_runs SET status = $2, finished_at = now(), resume_at = NULL, queue = '[]', context = $3, steps = $4 WHERE id = $1`,
-    [
-      run.id,
-      failedUnhandled ? 'failed' : 'done',
-      JSON.stringify(run.context),
-      JSON.stringify(run.steps),
-    ],
-  );
+  await keep(`status = $5, finished_at = now(), resume_at = NULL`, [
+    failedUnhandled ? 'failed' : 'done',
+  ]);
 }
 
 export interface Trigger {
@@ -695,52 +677,114 @@ export interface Trigger {
   fields: Fields;
 }
 
-/** Starts every enabled workflow whose scope fits this alert. A workflow already running for the same alert is not started again. */
-export async function startWorkflows(deps: WfDeps, t: Trigger): Promise<number> {
-  const { rows } = await deps.db.query(
-    `SELECT id, graph FROM workflows
-      WHERE enabled AND org_id = $1 AND (on_state = 'both' OR on_state = $2)
-        AND (rule_id IS NULL OR rule_id = $3) AND (check_id IS NULL OR check_id = $4)
-        AND (tag IS NULL OR tag = ANY($5)) AND (check_type IS NULL OR check_type = $6)`,
-    [t.orgId, t.state, t.ruleId, t.checkId, t.tags, t.checkType],
+/**
+ * Queues a run of every enabled workflow whose scope fits this alert, and returns their ids for `runWorkflows`. To be called in the
+ * transaction that tells people of the alert, so that neither happens without the other. A workflow already running for the same alert is
+ * not started again.
+ */
+export async function queueWorkflows(client: Pick<Db, 'query'>, t: Trigger): Promise<string[]> {
+  const { rows } = await client.query<{ id: string }>(
+    `INSERT INTO workflow_runs (workflow_id, org_id, alert_key, trigger, status, resume_at, queue, context)
+     SELECT w.id, w.org_id, $7, $2, 'waiting', now(), jsonb_build_array(n.node->>'id'), $8
+       FROM workflows w CROSS JOIN LATERAL (
+              SELECT node FROM jsonb_array_elements(w.graph->'nodes') AS node WHERE node->>'type' = 'trigger' LIMIT 1) n
+      WHERE w.enabled AND w.org_id = $1 AND (w.on_state = 'both' OR w.on_state = $2)
+        AND (w.rule_id IS NULL OR w.rule_id = $3) AND (w.check_id IS NULL OR w.check_id = $4)
+        AND (w.tag IS NULL OR w.tag = ANY($5)) AND (w.check_type IS NULL OR w.check_type = $6)
+     ON CONFLICT (workflow_id, alert_key) WHERE trigger <> 'test' AND status IN ('running', 'waiting') DO NOTHING RETURNING id`,
+    [
+      t.orgId,
+      t.state,
+      t.ruleId,
+      t.checkId,
+      t.tags,
+      t.checkType,
+      `${t.ruleId}:${t.checkId}:${t.agentId}:${t.state}`,
+      jsonText({
+        ...t.fields,
+        _org: t.orgId,
+        _rule: t.ruleId,
+        _check: t.checkId,
+        _agent: t.agentId,
+      }),
+    ],
   );
-  let started = 0;
-  for (const w of rows) {
-    const graph = w.graph as Graph;
-    const trig = graph.nodes.find((n) => n.type === 'trigger');
-    if (!trig) continue;
-    const key = `${t.ruleId}:${t.checkId}:${t.agentId}:${t.state}`;
-    const ins = await deps.db.query(
-      `INSERT INTO workflow_runs (workflow_id, org_id, alert_key, trigger, queue, context)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (workflow_id, alert_key) WHERE trigger <> 'test' AND status IN ('running', 'waiting') DO NOTHING RETURNING id`,
-      [
-        w.id,
-        t.orgId,
-        key,
-        t.state,
-        JSON.stringify([trig.id]),
-        JSON.stringify({
-          ...t.fields,
-          _org: t.orgId,
-          _rule: t.ruleId,
-          _check: t.checkId,
-          _agent: t.agentId,
-        }),
-      ],
+  return rows.map((r) => r.id);
+}
+
+/** Workflows running at the same time: for one team, and altogether. Each spends its time waiting for other services. */
+const PER_TEAM = 5;
+const OVERALL = 20;
+type Due = { deps: Sender; id: string };
+/** What runs them, and the runs it has been asked for and is not done with. */
+const runners = new WeakMap<Db, { runner: Coalescer<Due, void>; asked: Set<string> }>();
+
+/** Runs workflows that have been queued, or whose wait is over, without waiting for them. Each is taken once, whoever asks for it. */
+export function runWorkflows(deps: Sender, orgId: string, ids: string[]): void {
+  let r = runners.get(deps.db);
+  if (!r) {
+    const runner = new Coalescer<Due, void>(
+      async (org, [due]) => {
+        await asTeam(org, () => takeUp(due.deps, due.id));
+        return [undefined];
+      },
+      { perKey: PER_TEAM, overall: OVERALL, maxItems: 1 },
     );
-    if (!ins.rows[0]) continue;
-    started++;
-    void execute(deps, ins.rows[0].id).catch((e) =>
-      console.error('workflow:', (e as Error).message),
+    r = { runner, asked: new Set() };
+    runners.set(deps.db, r);
+  }
+  const { runner, asked } = r;
+  for (const id of ids) {
+    if (asked.has(id)) continue;
+    asked.add(id);
+    inBackground(
+      'a workflow',
+      runner.add(orgId, { deps, id }).finally(() => asked.delete(id)),
     );
   }
-  return started;
+}
+
+/** Goes on with a run that is due, unless somebody else has taken it or the alert it waited for has recovered. */
+async function takeUp(deps: Sender, id: string): Promise<void> {
+  const { db } = deps;
+  const run = (
+    await db.query<{
+      context: Fields & { _stop?: string; _rule?: string; _check?: string; _agent?: string };
+    }>(
+      `UPDATE workflow_runs SET status = 'running', resume_at = now() + ${ALIVE} WHERE id = $1 AND status = 'waiting' AND resume_at <= now() RETURNING context`,
+      [id],
+    )
+  ).rows[0];
+  if (!run) return;
+  const { _stop, _rule, _check, _agent } = run.context;
+  if (_stop && _rule && _check && _agent) {
+    const s = await db.query(
+      `SELECT state FROM alert_state WHERE rule_id = $1 AND check_id = $2 AND agent_id = $3`,
+      [_rule, _check, _agent],
+    );
+    if (s.rows[0]?.state !== 'firing') {
+      const recovered: StepResult = {
+        id: 'recovered',
+        name: 'Stopped',
+        type: 'wait',
+        status: 'ok',
+        ms: 0,
+        at: new Date().toISOString(),
+        detail: { reason: 'the alert recovered while waiting' },
+      };
+      await db.query(
+        `UPDATE workflow_runs SET status = 'done', finished_at = now(), resume_at = NULL, queue = '[]', steps = steps || $2::jsonb WHERE id = $1`,
+        [id, JSON.stringify([recovered])],
+      );
+      return;
+    }
+  }
+  await execute(deps, id);
 }
 
 /** A run with sample data, for trying a workflow on the canvas: nothing is sent, and each step shows what it would have sent. */
 export async function testWorkflow(
-  deps: WfDeps,
+  deps: Sender,
   workflowId: string,
   orgId: string,
   state: 'firing' | 'ok' = 'firing',
@@ -764,52 +808,17 @@ export async function testWorkflow(
   return ins.rows[0].id as string;
 }
 
-/** Resumes runs whose wait is over, and ends runs that a stopped replica left half way. Called every few seconds by the leader. */
-export async function workflowTick(deps: WfDeps): Promise<number> {
+/** Resumes runs whose wait is over, and ends runs that a stopped server left half way. Called every few seconds by the leader. */
+export async function workflowTick(deps: Sender): Promise<number> {
   const { db } = deps;
   await db.query(
-    `UPDATE workflow_runs SET status = 'failed', finished_at = now(),
+    `UPDATE workflow_runs SET status = 'failed', finished_at = now(), resume_at = NULL,
             steps = steps || jsonb_build_array(jsonb_build_object('id', 'stalled', 'name', 'Stopped', 'type', 'wait', 'status', 'error', 'ms', 0, 'at', now(), 'detail', '{}'::jsonb, 'error', 'the server restarted while this step was running'))
-      WHERE status = 'running' AND started_at < now() - interval '10 minutes' AND resume_at IS NULL AND trigger <> 'test'`,
+      WHERE status = 'running' AND trigger <> 'test' AND COALESCE(resume_at, started_at + ${ALIVE}) < now()`,
   );
-  const { rows } = await db.query(
-    `UPDATE workflow_runs SET status = 'running', resume_at = NULL
-      WHERE id IN (SELECT id FROM workflow_runs WHERE status = 'waiting' AND resume_at <= now() ORDER BY resume_at LIMIT 20 FOR UPDATE SKIP LOCKED)
-      RETURNING id, context, steps, workflow_id`,
+  const { rows } = await db.query<{ id: string; org_id: string }>(
+    `SELECT id, org_id FROM workflow_runs WHERE status = 'waiting' AND resume_at <= now() ORDER BY resume_at LIMIT 200`,
   );
-  for (const r of rows) {
-    const ctx = r.context as Fields & {
-      _stop?: string;
-      _rule?: string;
-      _check?: string;
-      _agent?: string;
-    };
-    if (ctx._stop && ctx._rule && ctx._check && ctx._agent) {
-      const s = await db.query(
-        `SELECT state FROM alert_state WHERE rule_id = $1 AND check_id = $2 AND agent_id = $3`,
-        [ctx._rule, ctx._check, ctx._agent],
-      );
-      if (s.rows[0]?.state !== 'firing') {
-        const steps = [
-          ...(r.steps as StepResult[]),
-          {
-            id: 'recovered',
-            name: 'Stopped',
-            type: 'wait',
-            status: 'ok',
-            ms: 0,
-            at: new Date().toISOString(),
-            detail: { reason: 'the alert recovered while waiting' },
-          },
-        ];
-        await db.query(
-          `UPDATE workflow_runs SET status = 'done', finished_at = now(), queue = '[]', steps = $2 WHERE id = $1`,
-          [r.id, JSON.stringify(steps)],
-        );
-        continue;
-      }
-    }
-    void execute(deps, r.id).catch((e) => console.error('workflow:', (e as Error).message));
-  }
+  for (const r of rows) runWorkflows(deps, r.org_id, [r.id]);
   return rows.length;
 }

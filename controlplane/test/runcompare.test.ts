@@ -79,6 +79,51 @@ describe('diffRuns', () => {
     assert.equal(d.path?.firstDiff, 2);
   });
 
+  it('makes nothing of a network path that only one of the two runs has', () => {
+    const hop = (n: number, ip: string, loss = 0) => ({ hop: n, ip, rdns: null, loss_pct: loss });
+    const path = [hop(1, '10.0.0.1'), hop(2, '93.0.0.9')];
+    const known = (loss: number) => ({
+      ...base,
+      path_sig: 'abc',
+      dest_loss_pct: loss,
+      extra: {
+        data: {
+          widgets: 5,
+          hop_count: 2,
+          destination_reached: true,
+          proxy: { used: true, address: 'px:3128', sent: 10, received: 10, loss_pct: 0 },
+        },
+      },
+    });
+    const without = {
+      ...base,
+      extra: { data: { widgets: 6, proxy: { used: true, address: 'px:3128' } } },
+    };
+    for (const [a, b, of] of [
+      [without, known(0), [[], path]],
+      [known(0), without, [path, []]],
+      [without, known(40), [[], path]],
+    ] as const) {
+      const d = diffRuns(a, b, [], [], [...of[0]], [...of[1]]);
+      assert.deepEqual(
+        d.facts.filter((f) => f.changed),
+        [],
+      );
+      assert.equal(d.path, null);
+      assert.deepEqual(
+        d.other.map((o) => o.key),
+        ['widgets'],
+        'what both of them say is compared',
+      );
+    }
+    // a loss that is there is worth telling, also when the other run has no path
+    const d = diffRuns(known(40), without, [], [], path, []);
+    assert.deepEqual(
+      d.facts.filter((f) => f.changed).map((f) => f.label),
+      ['Loss at the destination (%)'],
+    );
+  });
+
   it('says nothing stands out for two runs that went the same way', () => {
     const d = diffRuns(base, base, [{ step: 'dns', ms: 10 }], [{ step: 'dns', ms: 11 }], [], []);
     assert.equal(d.facts.filter((f) => f.changed).length, 0);

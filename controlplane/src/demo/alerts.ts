@@ -43,7 +43,7 @@ export async function seedAlerts(
     'path-shop',
     'dallas-dc',
     'firing',
-    '[FIRING] Packet loss to destination: Path to shop.example.com (demo) from dallas-dc (destination loss over 15% for 2 run(s))',
+    '[FIRING] Packet loss to destination: Path to shop.example.com (demo) from dallas-dc: destination loss over 15% for 2 runs in a row (now 22% loss). The other 2 locations are passing.',
   );
   await ev(
     24.5,
@@ -51,7 +51,7 @@ export async function seedAlerts(
     'path-shop',
     'dallas-dc',
     'ok',
-    '[RESOLVED] Packet loss to destination: Path to shop.example.com (demo) from dallas-dc',
+    '[RESOLVED] Packet loss to destination: Path to shop.example.com (demo) from dallas-dc. It lasted 90 min. Now 0% loss.',
   );
   await ev(
     40.2,
@@ -59,7 +59,7 @@ export async function seedAlerts(
     'pricing-api',
     'chicago-hq',
     'firing',
-    '[FIRING] Check failing: Pricing API (demo) from chicago-hq (2 consecutive failure(s))',
+    '[FIRING] Check failing: Pricing API (demo) from chicago-hq: failed 2 times in a row. The server answered 503 (Service Unavailable) instead of the answer the check expects. The service is overloaded, down for maintenance, or has no healthy servers behind its load balancer. The other 2 locations are passing.',
   );
   await ev(
     39.9,
@@ -67,7 +67,7 @@ export async function seedAlerts(
     'pricing-api',
     'chicago-hq',
     'ok',
-    '[RESOLVED] Check failing: Pricing API (demo) from chicago-hq',
+    '[RESOLVED] Check failing: Pricing API (demo) from chicago-hq. It lasted 18 min.',
   );
   await ev(
     4.6,
@@ -75,7 +75,7 @@ export async function seedAlerts(
     'shop-checkout',
     'singapore-hub',
     'firing',
-    '[FIRING] Checkout slow: Shop checkout (demo) from singapore-hub (duration over 24000 ms for 3 run(s))',
+    '[FIRING] Checkout slow: Shop checkout (demo) from singapore-hub: took over 24000 ms for 3 runs in a row (now 26180 ms).',
   );
   await db.query(
     `INSERT INTO alert_state (rule_id, check_id, agent_id, state, since) VALUES ($1,$2,$3,'firing',$4)`,

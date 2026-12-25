@@ -92,7 +92,7 @@ export function buildHistory(
           if (lost) {
             viaTelia(hops);
             status = 'failed';
-            error = 'dial tcp 203.0.113.89:443: i/o timeout';
+            error = 'Timed out after 10.0 s connecting to 203.0.113.89:443';
             dur = 10000;
           }
           extra = {

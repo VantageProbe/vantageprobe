@@ -152,9 +152,12 @@ describe('recording through sign-ins and proxies, in a real browser', { skip: !c
       null,
       { timeout: 60000 },
     );
-    const cb = await page.locator('#rcanvas').boundingBox();
-    const scale = cb.width / 1280;
-    const click = (x: number, y: number) => page.mouse.click(cb.x + x * scale, cb.y + y * scale);
+    // measured at each click: a notice above the picture moves it down
+    const click = async (x: number, y: number) => {
+      const cb = await page.locator('#rcanvas').boundingBox();
+      const scale = cb.width / 1280;
+      await page.mouse.click(cb.x + x * scale, cb.y + y * scale);
+    };
     return {
       page,
       agent,
@@ -233,6 +236,36 @@ describe('recording through sign-ins and proxies, in a real browser', { skip: !c
       `the PAC file's proxy was given the sign-in: ${seen.filter((s) => s.startsWith('proxy')).join(' | ')}`,
     );
     await b.done();
+  });
+
+  it('a picture that loads after the recording failed leaves the reason on the page', async () => {
+    const context = await browser.newContext({ extraHTTPHeaders: ADMIN });
+    const page = await context.newPage();
+    // the browser's last picture and its failure reach the page in one answer, and the picture takes longer to load
+    const jpeg = await page.screenshot({ type: 'jpeg' });
+    await page.route('**/tests/record/*/state*', (r: any) =>
+      r.fulfill({ json: { status: 'failed', error: 'The proxy said no.', seq: 1, steps: [] } }),
+    );
+    await page.route('**/tests/record/*/frame.jpg*', async (r: any) => {
+      await page.waitForFunction(() => /bad/.test(document.getElementById('rnote')!.className));
+      await r.fulfill({ contentType: 'image/jpeg', body: jpeg });
+    });
+    await page.goto(`${base}/tests/record`);
+    await page.fill('#rurl', `${siteUrl}/hello`);
+    await page.click('text=Start recording');
+    // the picture is on the page once the canvas has its size
+    await page.waitForFunction(
+      () =>
+        (document.getElementById('rcanvas') as HTMLCanvasElement)?.width === 1280 &&
+        document.activeElement?.id === 'rcanvas',
+      null,
+      { timeout: 15000 },
+    );
+    assert.equal(await page.locator('#rnote').isVisible(), true, 'the reason stays');
+    assert.equal(await page.locator('#rnote').textContent(), 'The proxy said no.');
+    await context.close();
+    // no agent took this recording: the next test's agent must not be handed it
+    await ctx.db.query(`UPDATE record_sessions SET status = 'ended' WHERE status = 'pending'`);
   });
 
   it('single sign-on: says it is signing in through the provider, keeps the sign-in steps, and makes a question asked only sometimes optional', async () => {

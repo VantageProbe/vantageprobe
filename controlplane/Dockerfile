@@ -1,5 +1,5 @@
 # Build context is the repository root (this image bundles tests/ as the starting set of Playwright tests).
-FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /app
 COPY controlplane/package.json controlplane/package-lock.json ./
 RUN npm ci
@@ -10,13 +10,13 @@ RUN npx tsc -p . && npm prune --omit=dev
 
 # The Playwright report and trace viewer that serve a run's report (src/reportviewer.ts): the version tests/package-lock.json pins, so a run's
 # report is shown by code this image ships and not by the file an agent uploaded. No browsers are downloaded.
-FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS viewer
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS viewer
 WORKDIR /v
 COPY tests/package.json tests/package-lock.json ./
 RUN npm ci --ignore-scripts && mkdir /out \
  && cp -r node_modules/playwright-core/lib/vite/htmlReport node_modules/playwright-core/lib/vite/traceViewer /out/
 
-FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 ARG VERSION=dev
 ENV VANTAGEPROBE_VERSION=${VERSION}
 LABEL org.opencontainers.image.source="https://github.com/VantageProbe/vantageprobe" org.opencontainers.image.licenses="Apache-2.0" org.opencontainers.image.version="${VERSION}"
